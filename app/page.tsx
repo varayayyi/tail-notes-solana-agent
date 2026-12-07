@@ -79,7 +79,15 @@ export default function Home() {
     if (q) ask(q);
   }, [loading, coins, ask]);
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [turns]);
+  useEffect(() => {
+    const last = turns[turns.length - 1];
+    if (!last) return;
+    if (last.memo && !last.running) {
+      document.getElementById(`turn-${last.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [turns]);
 
   const h = useMemo(() => ({ hot, setHot, pin: (id: string) => { setPinned(id); setTab("ledger"); setTimeout(() => setPinned(null), 2200); } }), [hot]);
   const anySample = src === "sample" || poolSrc === "sample" || memos.some((m) => m.sources.includes("sample"));
@@ -170,7 +178,7 @@ export default function Home() {
               ) : (
                 <div className="space-y-10">
                   {turns.map((t) => (
-                    <div key={t.id} className="space-y-4">
+                    <div key={t.id} id={`turn-${t.id}`} className="space-y-4">
                       <div className="flex justify-end">
                         <div className="max-w-[85%] rounded-2xl rounded-br-md bg-ink px-4 py-2.5 font-sans text-[14.5px] text-paper">{t.q}</div>
                       </div>
