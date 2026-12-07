@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f3efe4;
+  --color-paper-2: #ebe5d3;
+  --color-card: #fbf9f2;
+  --color-ink: #1b1a14;
+  --color-ink-2: #55513f;
+  --color-ink-3: #8b8670;
+  --color-rule: #d8d1ba;
+  --color-ember: #d9481c;
+  --color-moss: #1f7a52;
+  --color-brick: #b8321f;
+  --color-gold: #b7791f;
+  --font-serif: var(--f-serif), Georgia, serif;
+  --font-sans: var(--f-sans), system-ui, sans-serif;
+  --font-mono: var(--f-mono), ui-monospace, monospace;
+}
+
+html, body { height: 100%; }
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  background-image: radial-gradient(rgba(27,26,20,.055) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+::selection { background: #f3c9b8; }
+* { scrollbar-width: thin; scrollbar-color: #cfc7ae transparent; }
+
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes pulse-dot { 0%,100% { opacity: .35; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
+@keyframes flash { 0% { background: rgba(217,72,28,.28); } 100% { background: transparent; } }
+.rise { animation: rise .5s cubic-bezier(.2,.7,.2,1) both; }
+.pulse-dot { animation: pulse-dot 1s ease-in-out infinite; }
+.flash { animation: flash 1.4s ease-out; }
+
+.fig {
+  font-family: var(--font-mono);
+  font-size: .86em;
+  font-weight: 500;
+  padding: 0 .28em;
+  border-radius: 3px;
+  background: rgba(217,72,28,.075);
+  border-bottom: 1.5px dotted var(--color-ember);
+  cursor: pointer;
+  transition: background .15s;
+  white-space: nowrap;
+}
+.fig:hover, .fig[data-hot="true"] { background: rgba(217,72,28,.25); }
+.fig sup { font-size: .62em; color: var(--color-ember); margin-left: 2px; font-weight: 600; }
+
+.rule-dash { background-image: linear-gradient(90deg, var(--color-rule) 50%, transparent 50%); background-size: 6px 1px; background-repeat: repeat-x; background-position: bottom; }

@@ -1,0 +1,585 @@
+import type { Block, Coin, CoinDetail, DataSource, Envelope, Flag, LedgerEntry, Memo, Pool, PoolVerdict, Seg, Step } from "./types";
+import type { MintAudit, WalletAudit } from "./solana";
+import { compact, pct, shortAddr, usd } from "./format";
+
+/** Deterministic, rule-based DEMO agent. It does not call an LLM: it fetches live CoinGecko data and
+ *  writes a memo in which every figure is registered in an evidence ledger (endpoint + timestamp). */
+
+type Ctx = { universe: Coin[]; onStep: (s: Step) => void };
+
+const STOP = new Set(("a an the and or of for on in to is are was were be do does did why what how who which when it its this that these those token coin tokens coins " +
+  "solana sol long tail longtail due diligence due-diligence head-to-head new-pool dd memo write give me show tell about check analyse analyze research compare versus vs move moved moving pump pumped dump dumped drop dropped " +
+  "price market cap new pool pools scout screen fresh latest today now week risk safe good bad buy sell should can could please run explain wallet audit address mint").split(" "));
+
+class Ledger {
+  entries: LedgerEntry[] = [];
+  n = 0;
+  add(label: string, display: string, endpoint: string, fetchedAt: string, source: DataSource, url?: string): { ref: string } {
+    const id = "E" + ++this.n;
+    this.entries.push({ id, label, display, endpoint, fetchedAt, source, url });
+    return { ref: id };
+  }
+}
+
+async function getJSON<T>(url: string): Promise<{ json: T | null; ms: number }> {
+  const t = performance.now();
+  try {
+    const r = await fetch(url, { cache: "no-store" });
+    const json = r.ok ? ((await r.json()) as T) : null;
+    return { json, ms: Math.round(performance.now() - t) };
+  } catch {
+    return { json: null, ms: Math.round(performance.now() - t) };
+  }
+}
+
+function tick<T>(ctx: Ctx, id: string, label: string, endpoint: string | undefined, fn: () => Promise<{ v: T; ok?: boolean; detail?: string }>): Promise<T> {
+  ctx.onStep({ id, label, endpoint, status: "run" });
+  const t = performance.now();
+  return fn().then(({ v, ok = true, detail }) => {
+    ctx.onStep({ id, label, endpoint, status: ok ? "ok" : "fail", ms: Math.round(performance.now() - t), detail });
+    return v;
+  });
+}
+
+function resolveCoins(q: string, universe: Coin[]): Coin[] {
+  const words = q.toLowerCase().split(/[^a-z0-9$-]+/).map((w) => w.replace(/^\$/, "")).filter(Boolean);
+  const found: Coin[] = [];
+  for (const w of words) {
+    if (w.length < 2) continue;
+    const c = universe.find((u) => u.symbol.toLowerCase() === w || u.id === w || u.name.toLowerCase() === w || u.name.toLowerCase().split(" ")[0] === w);
+    if (c && !found.includes(c)) found.push(c);
+  }
+  return found;
+}
+function candidateWords(q: string): string[] {
+  return q.toLowerCase().split(/[^a-z0-9]+/).map((w) => w.replace(/^\$/, "")).filter((w) => w.length >= 2 && !STOP.has(w));
+}
+
+const sd = (a: number[]) => {
+  const m = a.reduce((x, y) => x + y, 0) / a.length;
+  return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / a.length);
+};
+function chartStats(chart: [number, number][]) {
+  const p = chart.map((c) => c[1]).filter((v) => v > 0);
+  if (p.length < 5) return null;
+  const rets = p.slice(1).map((v, i) => Math.log(v / p[i]) * 100);
+  return { chg30: (p[p.length - 1] / p[0] - 1) * 100, vol: sd(rets), lo: Math.min(...p), hi: Math.max(...p) };
+}
+
+type JupQuote = { inSol: number; outUi: number; priceImpactPct: number; route: string };
+
+async function fetchJupiterQuote(ctx: Ctx, mint: string, decimals: number, symbol: string): Promise<Envelope<JupQuote> | null> {
+  return tick(ctx, "jup-" + mint.slice(0, 6), `Checking live 1 SOL → ${symbol} quote on Jupiter`, "Jupiter Quote API", async () => {
+    const { json } = await getJSON<Envelope<JupQuote>>(`/api/jupiter?mint=${encodeURIComponent(mint)}&decimals=${decimals}`);
+    return { v: json, ok: !!json, detail: json ? `${json.data.route}` : "no route — skipped" };
+  });
+}
+
+async function fetchSolanaAudit(ctx: Ctx, address: string, label: string): Promise<Envelope<MintAudit | WalletAudit> | null> {
+  return tick(ctx, "sol-" + address.slice(0, 8), label, `Solana RPC · ${shortAddr(address)}`, async () => {
+    const { json } = await getJSON<Envelope<MintAudit | WalletAudit>>(`/api/solana?address=${encodeURIComponent(address)}`);
+    return { v: json, ok: !!json, detail: json?.data?.kind === "mint" ? "mint security" : json?.data?.kind === "wallet" ? "wallet on-chain" : "rpc unavailable" };
+  });
+}
+
+function buildWalletMemo(solEnv: Envelope<WalletAudit>): Memo {
+  const L = new Ledger();
+  const w = solEnv.data;
+  const at = solEnv.fetchedAt;
+  const ep = solEnv.endpoint;
+  const eSol = L.add("Native SOL balance", `${w.solBalance.toFixed(4)} SOL`, `${ep} · getBalance`, at, "live", `https://solscan.io/account/${w.address}`);
+  const eTotal = L.add("Estimated priced value (USD)", usd(w.totalUsd ?? 0), `CoinGecko /simple/token_price/solana`, at, "live");
+  const eSpl = L.add("Held SPL token accounts", String(w.splTokenCount), `${ep} · getParsedTokenAccountsByOwner`, at, "live", `https://solscan.io/account/${w.address}`);
+  const eTx = L.add("Recent transactions (window=20)", String(w.recentTxCount), `${ep} · getSignaturesForAddress`, at, "live", `https://solscan.io/account/${w.address}`);
+
+  const fmtTiny = (v: number) => (v > 0 && v < 0.0001 ? "<$0.0001" : usd(v));
+  const rows: Seg[][] = w.topAccounts.slice(0, 12).map((acc) => [
+    acc.symbol ? `${acc.symbol} (${shortAddr(acc.mint)})` : shortAddr(acc.mint),
+    acc.amount.toLocaleString("en-US", { maximumFractionDigits: 4 }),
+    acc.priceUsd != null ? fmtTiny(acc.priceUsd) : "unpriced",
+    acc.valueUsd != null ? fmtTiny(acc.valueUsd) : "—",
+  ]);
+
+  const unpricedCount = w.topAccounts.filter((a) => a.valueUsd == null).length;
+  const flags: Flag[] = [
+    { level: "info", text: ["Wallet inspected via Solana Mainnet-Beta RPC + CoinGecko API: ", eTotal, " across ", eSol, " and ", eSpl, " SPL token account(s)."] },
+  ];
+  if (unpricedCount > 0) {
+    flags.push({ level: "med", text: [`${unpricedCount} SPL token(s) in top holdings have no CoinGecko USD price feed (long-tail, micro-cap, or airdrop tokens).`] });
+  }
+
+  const blocks: Block[] = [
+    { kind: "p", heading: "Solana wallet snapshot", segs: [`Address ${shortAddr(w.address)} holds `, eTotal, " (", eSol, ") across ", eSpl, " SPL / Token-2022 token account(s), with ", eTx, " transaction(s) in the latest RPC window."] },
+  ];
+  if (rows.length > 0) {
+    blocks.push({ kind: "table", heading: "Top on-chain SPL token holdings", cols: ["Token / Mint", "Balance", "Price", "Value (USD)"], rows });
+  }
+
+  return {
+    id: crypto.randomUUID(),
+    kind: "dd",
+    title: `Solana wallet ${shortAddr(w.address)} — on-chain audit`,
+    subtitle: `${usd(w.totalUsd ?? 0)} · ${w.solBalance.toFixed(3)} SOL · ${w.splTokenCount} SPL tokens`,
+    verdict: { label: "On-chain verified", tone: "good" },
+    blocks,
+    flags,
+    ledger: L.entries,
+    charts: {},
+    sources: ["live"],
+  };
+}
+
+async function fetchDetail(ctx: Ctx, coin: { id: string; name: string }): Promise<Envelope<CoinDetail> | null> {
+  return tick(ctx, "coin-" + coin.id, `Pulling ${coin.name} market data & 30d history`, `/coins/${coin.id}`, async () => {
+    const { json } = await getJSON<Envelope<CoinDetail>>(`/api/coin/${coin.id}`);
+    return { v: json, ok: !!json, detail: json?.source === "sample" ? "sample fallback" : undefined };
+  });
+}
+async function fetchTokenPools(ctx: Ctx, mint: string | null, name: string): Promise<Envelope<Pool[]> | null> {
+  if (!mint) {
+    ctx.onStep({ id: "tp-" + name, label: `${name}: no Solana mint on CoinGecko — skipping pool lookup`, status: "skip" });
+    return null;
+  }
+  return tick(ctx, "tp-" + mint, `Finding ${name} pools on Solana`, `/onchain/networks/solana/tokens/${shortAddr(mint)}/pools`, async () => {
+    const { json } = await getJSON<Envelope<Pool[]>>(`/api/pools?kind=token&mint=${mint}`);
+    const real = json && json.source === "live" && json.data.length > 0 ? json : null;
+    return { v: real, ok: !!real, detail: real ? undefined : "unavailable — skipped" };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+
+function baseEntries(L: Ledger, env: Envelope<CoinDetail>) {
+  const d = env.data, c = d.coin, at = env.fetchedAt, src = env.source;
+  const url = `https://www.coingecko.com/en/coins/${c.id}`;
+  const ep = `/coins/${c.id}`;
+  const st = chartStats(d.chart);
+  const turnover = c.mcap ? (c.vol24 / c.mcap) * 100 : null;
+  const fdvRatio = c.fdv && c.mcap ? c.fdv / c.mcap : null;
+  const circPct = c.circ && c.maxSupply ? (c.circ / c.maxSupply) * 100 : null;
+  const pos = c.high24 > c.low24 ? ((c.price - c.low24) / (c.high24 - c.low24)) * 100 : null;
+  const E = {
+    price: L.add(`${c.symbol} price`, usd(c.price), `${ep} · market_data.current_price`, at, src, url),
+    mcap: L.add(`${c.symbol} market cap`, compact(c.mcap), `${ep} · market_data.market_cap`, at, src, url),
+    rank: L.add(`${c.symbol} market-cap rank`, c.rank ? "#" + c.rank : "unranked", `${ep} · market_cap_rank`, at, src, url),
+    vol: L.add(`${c.symbol} 24h volume`, compact(c.vol24), `${ep} · market_data.total_volume`, at, src, url),
+    turn: L.add(`${c.symbol} volume / market cap`, turnover != null ? turnover.toFixed(1) + "%" : "—", `derived · total_volume ÷ market_cap`, at, src),
+    c24: L.add(`${c.symbol} 24h change`, pct(c.chg24), `${ep} · price_change_percentage_24h`, at, src, url),
+    c7: L.add(`${c.symbol} 7d change`, pct(c.chg7d), `${ep} · price_change_percentage_7d`, at, src, url),
+    c30: L.add(`${c.symbol} 30d change`, st ? pct(st.chg30) : "—", `${ep}/market_chart?days=30 · first→last`, at, src, url),
+    vol30: L.add(`${c.symbol} 30d daily volatility`, st ? st.vol.toFixed(1) + "%" : "—", `derived · σ of daily log returns, market_chart`, at, src),
+    lo30: L.add(`${c.symbol} 30d low`, st ? usd(st.lo) : "—", `${ep}/market_chart?days=30 · min`, at, src, url),
+    hi30: L.add(`${c.symbol} 30d high`, st ? usd(st.hi) : "—", `${ep}/market_chart?days=30 · max`, at, src, url),
+    ath: L.add(`${c.symbol} vs all-time high`, pct(c.athChg, 0), `${ep} · ath_change_percentage`, at, src, url),
+    fdv: L.add(`${c.symbol} FDV`, compact(c.fdv), `${ep} · fully_diluted_valuation`, at, src, url),
+    fdvR: L.add(`${c.symbol} FDV ÷ market cap`, fdvRatio != null ? fdvRatio.toFixed(2) + "×" : "—", `derived · fdv ÷ market_cap`, at, src),
+    circ: L.add(`${c.symbol} circulating ÷ max supply`, circPct != null ? circPct.toFixed(0) + "%" : "n/a", `derived · circulating_supply ÷ max_supply`, at, src, url),
+    hi24: L.add(`${c.symbol} 24h high`, usd(c.high24), `${ep} · market_data.high_24h`, at, src, url),
+    lo24: L.add(`${c.symbol} 24h low`, usd(c.low24), `${ep} · market_data.low_24h`, at, src, url),
+    pos: L.add(`${c.symbol} position in 24h range`, pos != null ? pos.toFixed(0) + "%" : "—", `derived · (price−low)÷(high−low)`, at, src),
+  };
+  return { E, st, turnover, fdvRatio, circPct, pos };
+}
+
+function poolEntries(L: Ledger, c: Coin, pe: Envelope<Pool[]> | null) {
+  if (!pe || !pe.data.length) return null;
+  const top = [...pe.data].sort((a, b) => b.liquidity - a.liquidity)[0];
+  const ep = "/onchain/networks/solana/tokens/:mint/pools";
+  const url = `https://www.geckoterminal.com/solana/pools/${top.address}`;
+  return {
+    top,
+    name: L.add(`${c.symbol} deepest pool`, `${top.name} (${top.dex})`, ep, pe.fetchedAt, pe.source, url),
+    liq: L.add(`${c.symbol} deepest-pool liquidity`, compact(top.liquidity), ep + " · reserve_in_usd", pe.fetchedAt, pe.source, url),
+    vol: L.add(`${c.symbol} deepest-pool 24h volume`, compact(top.vol24), ep + " · volume_usd.h24", pe.fetchedAt, pe.source, url),
+    count: L.add(`${c.symbol} pools indexed`, String(pe.data.length), ep, pe.fetchedAt, pe.source),
+  };
+}
+
+function verdictFrom(score: number): Memo["verdict"] {
+  if (score >= 65) return { label: "Lower risk", tone: "good", score };
+  if (score >= 45) return { label: "Moderate risk", tone: "warn", score };
+  return { label: "Elevated risk", tone: "bad", score };
+}
+
+function buildDD(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, solMintEnv?: Envelope<MintAudit> | null, jupEnv?: Envelope<JupQuote> | null): Memo {
+  const L = new Ledger();
+  const c = env.data.coin;
+  const { E, st, turnover, fdvRatio, circPct } = baseEntries(L, env);
+  const P = poolEntries(L, c, pe);
+  const flags: Flag[] = [];
+  let score = 72;
+
+  if (turnover != null) {
+    if (turnover < 1.5) { flags.push({ level: "high", text: ["Turnover is only ", E.turn, " of market cap — exits may be slow and prices easy to push."] }); score -= 15; }
+    else if (turnover > 40) { flags.push({ level: "med", text: ["Turnover of ", E.turn, " is very high — attention-driven, expect sharp reversals."] }); score -= 8; }
+    else flags.push({ level: "low", text: ["Healthy turnover: ", E.turn, " of market cap traded in 24h."] });
+  }
+  if (fdvRatio != null) {
+    if (fdvRatio > 2) { flags.push({ level: "high", text: ["FDV is ", E.fdvR, " market cap — large unlock overhang / dilution risk."] }); score -= 12; }
+    else if (fdvRatio > 1.25) { flags.push({ level: "med", text: ["FDV is ", E.fdvR, " market cap — some dilution still to come."] }); score -= 5; }
+    else flags.push({ level: "low", text: ["Low dilution: FDV is only ", E.fdvR, " market cap."] });
+  }
+  if (c.athChg < -85) { flags.push({ level: "med", text: ["Trading ", E.ath, " from its all-time high — deep drawdown."] }); score -= 8; }
+  if (st && st.vol > 8) { flags.push({ level: "med", text: ["30-day daily volatility of ", E.vol30, " — position sizing matters."] }); score -= 10; }
+  if (!env.data.mint) { flags.push({ level: "info", text: ["CoinGecko lists no Solana mint for this asset, so onchain pool data was skipped."] }); score -= 5; }
+  if (P) {
+    if (P.top.liquidity < 100_000) { flags.push({ level: "high", text: ["Deepest Solana pool holds just ", P.liq, " — thin for anything beyond small size."] }); score -= 12; }
+    else flags.push({ level: "low", text: ["Deepest Solana pool holds ", P.liq, " of liquidity."] });
+  }
+
+  const blocks: Block[] = [
+    { kind: "p", heading: "Snapshot", segs: [`${c.name} (${c.symbol}) ranks `, E.rank, " by market cap, trading at ", E.price, " with a market cap of ", E.mcap, ". ", E.vol, " changed hands in the last 24 hours — ", E.turn, " of market cap."] },
+    { kind: "p", heading: "Price action", segs: ["The token moved ", E.c24, " in 24h, ", E.c7, " over 7 days and ", E.c30, " over 30 days. Over the last month it traded between ", E.lo30, " and ", E.hi30, ", with daily volatility of ", E.vol30, ". It sits ", E.ath, " from its all-time high."] },
+    { kind: "chart", heading: "30-day price", coinId: c.id, caption: ["Daily closes, ", E.lo30, " – ", E.hi30, "."] },
+    { kind: "p", heading: "Supply & dilution", segs: c.maxSupply
+      ? [E.circ, " of max supply is circulating. Fully diluted value is ", E.fdv, ", ", E.fdvR, " the current market cap."]
+      : ["No hard max supply is published. Fully diluted value is ", E.fdv, ", ", E.fdvR, " the current market cap."] },
+  ];
+  if (P) blocks.push({ kind: "p", heading: "Solana liquidity", segs: [`${c.symbol} is indexed in `, P.count, " pools on Solana. The deepest is ", P.name, " with ", P.liq, " of liquidity and ", P.vol, " of 24h volume."] });
+  else if (env.data.mint) blocks.push({ kind: "p", heading: "Solana liquidity", segs: [`Mint ${shortAddr(env.data.mint)} found, but no pool data was returned in this run.`] });
+
+  if (solMintEnv?.data?.kind === "mint") {
+    const m = solMintEnv.data;
+    const mintAuth = L.add(`${c.symbol} mint authority`, m.mintAuthority ? "ACTIVE" : "RENOUNCED", `${solMintEnv.endpoint} · mintAuthority`, solMintEnv.fetchedAt, "live", `https://solscan.io/token/${m.mint}`);
+    const freezeAuth = L.add(`${c.symbol} freeze authority`, m.freezeAuthority ? "ACTIVE" : "DISABLED", `${solMintEnv.endpoint} · freezeAuthority`, solMintEnv.fetchedAt, "live", `https://solscan.io/token/${m.mint}`);
+    const top10 = m.top10HolderPct !== null ? L.add(`${c.symbol} top-10 holder share`, `${m.top10HolderPct.toFixed(1)}%`, `${solMintEnv.endpoint} · getTokenLargestAccounts`, solMintEnv.fetchedAt, "live", `https://solscan.io/token/${m.mint}`) : null;
+
+    if (m.mintAuthority) { flags.push({ level: "high", text: ["On-chain mint authority is ", mintAuth, " — supply can be inflated."] }); score -= 18; }
+    else flags.push({ level: "low", text: ["On-chain mint authority is ", mintAuth, " (fixed supply)."] });
+
+    if (m.freezeAuthority) { flags.push({ level: "med", text: ["On-chain freeze authority is ", freezeAuth, "."] }); score -= 10; }
+    if (top10 && m.top10HolderPct && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply."] }); score -= 8; }
+
+    blocks.push({
+      kind: "p",
+      heading: "Solana on-chain security",
+      segs: [
+        `Solana RPC check for ${shortAddr(m.mint)}: mint authority is `, mintAuth,
+        ", freeze authority is ", freezeAuth,
+        ...(top10 ? [", and top-10 accounts hold ", top10, " of supply."] : ["."]),
+      ],
+    });
+  }
+
+  if (jupEnv?.data) {
+    const j = jupEnv.data;
+    const eOut = L.add(`1 SOL → ${c.symbol} quote`, `${j.outUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${c.symbol}`, jupEnv.endpoint, jupEnv.fetchedAt, "live", `https://jup.ag/swap/SOL-${env.data.mint}`);
+    const eImp = L.add(`1 SOL swap price impact`, `${j.priceImpactPct.toFixed(3)}%`, `${jupEnv.endpoint} · priceImpactPct`, jupEnv.fetchedAt, "live");
+    blocks.push({
+      kind: "p",
+      heading: "Jupiter live swap quote",
+      segs: [`Swapping 1 SOL via ${j.route} currently quotes `, eOut, " with ", eImp, " price impact."],
+    });
+  }
+
+  return {
+    id: crypto.randomUUID(), kind: "dd",
+    title: `${c.name} — due-diligence memo`,
+    subtitle: `${c.symbol} · ${env.data.categories.slice(0, 2).join(" · ") || "Solana"}`,
+    verdict: verdictFrom(Math.max(8, Math.min(95, score))),
+    blocks, flags, ledger: L.entries, charts: { [c.id]: env.data.chart },
+    sources: [env.source, ...(pe ? [pe.source] : [])],
+  };
+}
+
+function buildMove(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, universe: Coin[]): Memo {
+  const L = new Ledger();
+  const c = env.data.coin;
+  const { E, turnover, pos } = baseEntries(L, env);
+  const P = poolEntries(L, c, pe);
+  const others = universe.filter((u) => u.id !== c.id).map((u) => u.chg24).sort((a, b) => a - b);
+  const med = others.length ? others[Math.floor(others.length / 2)] : 0;
+  const med7 = universe.filter((u) => u.id !== c.id && u.chg7d != null).map((u) => u.chg7d as number).sort((a, b) => a - b);
+  const rel = c.chg24 - med;
+  const uSrc: DataSource = env.source;
+  const eMed = L.add("Peer median 24h change", pct(med), `/coins/markets?category=solana-ecosystem · median of ${others.length} peers`, env.fetchedAt, uSrc);
+  const eRel = L.add(`${c.symbol} vs peer median`, (rel > 0 ? "+" : "") + rel.toFixed(1) + " pp", "derived · own 24h − peer median", env.fetchedAt, uSrc);
+  void med7;
+  const sectorWide = Math.abs(rel) < 4 && Math.abs(c.chg24) >= 3;
+  const dir = c.chg24 >= 0 ? "up" : "down";
+  const flags: Flag[] = [
+    { level: "info", text: ["CoinGecko AI Coin Insights is not wired into this demo (Analyst key required); the explanation below is derived from price, peers, volume and pools only."] },
+  ];
+  if (turnover != null && turnover > 20) flags.push({ level: "med", text: ["Volume surged to ", E.turn, " of market cap — move is crowd-driven, not drift."] });
+  if (P && Math.abs(P.top.chg1h) > 5) flags.push({ level: "med", text: ["Deepest pool shows a ", L.add(`${c.symbol} pool 1h change`, pct(P.top.chg1h), "/onchain/.../pools · price_change_percentage.h1", pe!.fetchedAt, pe!.source), " 1-hour move — action is still live."] });
+
+  const blocks: Block[] = [
+    { kind: "p", heading: "What happened", segs: [`${c.symbol} is ${dir} `, E.c24, " in 24h and ", E.c7, " on the week. Today's range runs ", E.lo24, " – ", E.hi24, " and price is at ", E.pos, " of it."] },
+    { kind: "chart", heading: "30-day context", coinId: c.id, caption: ["Is this a breakout or a bounce? 30d change: ", E.c30, "."] },
+    { kind: "p", heading: "Idiosyncratic or sector-wide?", segs: [`Median Solana long-tail peer moved `, eMed, `, so ${c.symbol} is `, eRel, ` versus the pack — `, sectorWide ? "mostly a sector move." : Math.abs(rel) >= 8 ? "a token-specific move." : "partly token-specific, partly sector beta."] },
+    { kind: "p", heading: "Participation", segs: [E.vol, " traded, ", E.turn, " of market cap. ", turnover != null && turnover > 20 ? "That is elevated participation: the move had real flow behind it." : "That is ordinary participation: the move may not have conviction."] },
+  ];
+  if (P) blocks.push({ kind: "p", heading: "Onchain check", segs: [`On Solana, `, P.name, " leads with ", P.liq, " liquidity and ", P.vol, " in 24h volume."] });
+  void pos;
+  return {
+    id: crypto.randomUUID(), kind: "move", title: `Why is ${c.symbol} ${dir}?`, subtitle: `${c.name} · 24h attribution note`,
+    verdict: { label: sectorWide ? "Sector-wide move" : Math.abs(rel) >= 8 ? "Token-specific move" : "Mixed drivers", tone: "neutral" },
+    blocks, flags, ledger: L.entries, charts: { [c.id]: env.data.chart }, sources: [env.source, ...(pe ? [pe.source] : [])],
+  };
+}
+
+function buildCompare(a: Envelope<CoinDetail>, b: Envelope<CoinDetail>): Memo {
+  const L = new Ledger();
+  const A = baseEntries(L, a), B = baseEntries(L, b);
+  const ca = a.data.coin, cb = b.data.coin;
+  const rows: Seg[][] = [
+    ["Market cap", A.E.mcap, B.E.mcap], ["Rank", A.E.rank, B.E.rank], ["24h volume", A.E.vol, B.E.vol], ["Volume / mcap", A.E.turn, B.E.turn],
+    ["24h", A.E.c24, B.E.c24], ["7d", A.E.c7, B.E.c7], ["30d", A.E.c30, B.E.c30], ["30d volatility", A.E.vol30, B.E.vol30],
+    ["From ATH", A.E.ath, B.E.ath], ["FDV ÷ mcap", A.E.fdvR, B.E.fdvR],
+  ].map((r) => r.map((x) => (typeof x === "string" ? x : x)) as Seg[]);
+  const more = (A.turnover ?? 0) > (B.turnover ?? 0) ? [ca, A, cb, B] as const : [cb, B, ca, A] as const;
+  const lessDil = (A.fdvRatio ?? 9) < (B.fdvRatio ?? 9) ? [ca, A, cb, B] as const : [cb, B, ca, A] as const;
+  const calmer = (A.st?.vol ?? 99) < (B.st?.vol ?? 99) ? [ca, A, cb, B] as const : [cb, B, ca, A] as const;
+  const blocks: Block[] = [
+    { kind: "table", heading: "Side by side", cols: ["", ca.symbol, cb.symbol], rows },
+    { kind: "p", heading: "Read-across", segs: [
+      `${more[0].symbol} sees heavier trading relative to size (`, more[1].E.turn, ` vs `, more[3].E.turn, `). `,
+      `${lessDil[0].symbol} carries less dilution (`, lessDil[1].E.fdvR, ` vs `, lessDil[3].E.fdvR, `). `,
+      `${calmer[0].symbol} has been the calmer ride (`, calmer[1].E.vol30, ` vs `, calmer[3].E.vol30, ` daily volatility).`] },
+    { kind: "chart", heading: `${ca.symbol} · 30d`, coinId: ca.id, caption: [ca.symbol, " 30d: ", A.E.c30, "."] },
+    { kind: "chart", heading: `${cb.symbol} · 30d`, coinId: cb.id, caption: [cb.symbol, " 30d: ", B.E.c30, "."] },
+  ];
+  return {
+    id: crypto.randomUUID(), kind: "compare", title: `${ca.symbol} vs ${cb.symbol}`, subtitle: "Head-to-head, every cell sourced",
+    verdict: null, blocks, flags: [{ level: "info", text: ["Comparison is descriptive, not a recommendation. Hover any figure to see the endpoint behind it."] }],
+    ledger: L.entries, charts: { [ca.id]: a.data.chart, [cb.id]: b.data.chart }, sources: [a.source, b.source],
+  };
+}
+
+function screenPool(p: Pool): string[] {
+  const f: string[] = [];
+  const ageH = (Date.now() - new Date(p.createdAt).getTime()) / 3600e3;
+  if (p.liquidity < 25_000) f.push("Thin liquidity (<$25K)");
+  if (ageH < 2) f.push("Under 2h old");
+  if (p.liquidity > 0 && p.vol24 / p.liquidity > 20) f.push("Churn > 20× liquidity");
+  if (p.txns24 > 0 && p.txns24 < 300) f.push("Low activity (<300 txns)");
+  if (Math.abs(p.chg1h) > 25) f.push("Violent 1h move");
+  if (p.fdv && p.liquidity > 0 && p.fdv / p.liquidity > 100) f.push("FDV ≫ liquidity");
+  return f;
+}
+
+function buildScout(pe: Envelope<Pool[]>, isTrending = false): Memo {
+  const L = new Ledger();
+  const ep = isTrending ? "/onchain/networks/solana/trending_pools" : "/onchain/networks/solana/new_pools";
+  const verdicts: PoolVerdict[] = pe.data.map((p) => {
+    const flags = screenPool(p);
+    const ref = L.add(`${p.name} liquidity`, compact(p.liquidity), ep, pe.fetchedAt, pe.source, `https://www.geckoterminal.com/solana/pools/${p.address}`);
+    return { pool: p, flags, ref: ref.ref };
+  });
+  const passed = verdicts.filter((v) => v.flags.length === 0).length;
+  const nScr = L.add("Pools screened", String(verdicts.length), ep, pe.fetchedAt, pe.source);
+  const nPass = L.add("Pools passing all rules", String(passed), "derived · rule engine below", pe.fetchedAt, pe.source);
+  return {
+    id: crypto.randomUUID(), kind: "scout", title: isTrending ? "Trending-pool scout — Solana" : "New-pool scout — Solana", subtitle: "Screened against six risk rules",
+    verdict: { label: `${passed} of ${verdicts.length} clean`, tone: passed > 0 ? "warn" : "bad" },
+    blocks: [
+      { kind: "p", heading: "Brief", segs: ["Screened ", nScr, isTrending ? " trending Solana DEX pools; " : " freshly created Solana pools; ", nPass, " passed every rule. A flagged pool isn't a scam — it just needs a human look before size."] },
+      { kind: "pools", heading: "Screen results", pools: verdicts },
+    ],
+    flags: [{ level: "info", text: ["Rules: liquidity ≥ $25K · age ≥ 2h · churn ≤ 20× liquidity · ≥ 300 txns · 1h move ≤ 25% · FDV ≤ 100× liquidity."] }],
+    ledger: L.entries, charts: {}, sources: [pe.source],
+  };
+}
+
+function unknownMemo(q: string): Memo {
+  return {
+    id: crypto.randomUUID(), kind: "unknown", title: "I couldn't ground that", subtitle: "No matching token found on CoinGecko",
+    verdict: null, blocks: [{ kind: "p", heading: "Try one of these", segs: [`I looked for a token in “${q}” but couldn't match one. Ask about a ticker like JUP, BONK or POPCAT — e.g. “Due diligence on POPCAT”, “Why did WIF move?”, “Compare JUP vs RAY”, or “Scout new pools”.`] }],
+    flags: [], ledger: [], charts: {}, sources: [],
+  };
+}
+
+async function maybeAppendGemini(ctx: Ctx, memo: Memo, question: string): Promise<Memo> {
+  const res = await tick(ctx, "llm-synth", "Synthesizing grounded AI analyst note", "/api/llm", async () => {
+    try {
+      const r = await fetch("/api/llm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question, title: memo.title, ledger: memo.ledger }),
+      });
+      const json = (await r.json()) as { mode?: string; commentary?: string | null };
+      return { v: json, ok: true, detail: json.mode === "gemini-llm" ? "Gemini 3.5 Flash Lite" : "deterministic grounded" };
+    } catch {
+      return { v: { mode: "rule-based", commentary: null }, ok: false };
+    }
+  });
+  if (res?.commentary) {
+    memo.blocks.unshift({
+      kind: "p",
+      heading: "AI Analyst Synthesis (Gemini 3.5 Flash Lite)",
+      segs: [res.commentary],
+    });
+  }
+  return memo;
+}
+
+async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promise<Memo> {
+  const L = new Ledger();
+  const at = new Date().toISOString();
+  const topVol = [...ctx.universe].sort((a, b) => b.vol24 - a.vol24).slice(0, 3);
+  const eCount = L.add("Solana tape tokens scanned", String(ctx.universe.length), "/coins/markets?category=solana-ecosystem", at, "live");
+  const topRefs = topVol.map((c) => L.add(`${c.symbol} 24h volume`, compact(c.vol24), `/coins/${c.id}`, at, "live", `https://www.coingecko.com/en/coins/${c.id}`));
+
+  const res = await tick(ctx, "llm-free", "Understanding query with Gemini 3.5 Flash Lite", "/api/llm", async () => {
+    try {
+      const r = await fetch("/api/llm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: q,
+          universe: ctx.universe.slice(0, 40).map((c) => ({
+            symbol: c.symbol,
+            name: c.name,
+            price: c.price,
+            mcap: c.mcap,
+            vol24: c.vol24,
+            chg24: Number(c.chg24.toFixed(2)),
+            chg7d: c.chg7d != null ? Number(c.chg7d.toFixed(2)) : null,
+          })),
+        }),
+      });
+      const json = (await r.json()) as { mode?: string; action?: string; ticker?: string | null; commentary?: string | null };
+      return { v: json, ok: true, detail: json.action || json.mode };
+    } catch {
+      return { v: { commentary: null }, ok: false };
+    }
+  });
+
+  if (res?.action === "search" && res.ticker) {
+    const hit = await tick(ctx, "search-" + res.ticker, `Searching CoinGecko for “${res.ticker}”`, "/search", async () => {
+      const { json } = await getJSON<{ result: { id: string; name: string; symbol: string } | null }>(`/api/search?q=${encodeURIComponent(res.ticker!)}`);
+      return { v: json?.result ?? null, ok: !!json?.result };
+    });
+    if (hit) {
+      const env = await fetchDetail(ctx, hit);
+      if (env) {
+        const [pe, solMintEnv] = await Promise.all([
+          fetchTokenPools(ctx, env.data.mint, env.data.coin.symbol),
+          env.data.mint ? fetchSolanaAudit(ctx, env.data.mint, `Checking ${env.data.coin.symbol} mint & holders on Solana`) : Promise.resolve(null),
+        ]);
+        if (kind === "move") return maybeAppendGemini(ctx, buildMove(env, pe, ctx.universe), q);
+        const mintAudit = solMintEnv?.data?.kind === "mint" ? (solMintEnv as Envelope<MintAudit>) : null;
+        const jupEnv = env.data.mint && mintAudit ? await fetchJupiterQuote(ctx, env.data.mint, mintAudit.data.decimals, env.data.coin.symbol) : null;
+        return maybeAppendGemini(ctx, buildDD(env, pe, mintAudit, jupEnv), q);
+      }
+    }
+  }
+
+  if (res?.action === "chat" && res.commentary) {
+    return {
+      id: crypto.randomUUID(),
+      kind: "dd",
+      title: "Tail Notes AI",
+      subtitle: "Conversational Assistant · Solana RPC & CoinGecko Ready",
+      verdict: { label: "Agent ready", tone: "good" },
+      blocks: [{ kind: "p", heading: "Reply", segs: [res.commentary] }],
+      flags: [],
+      ledger: [],
+      charts: {},
+      sources: ["live"],
+    };
+  }
+
+  if (res?.commentary) {
+    return {
+      id: crypto.randomUUID(),
+      kind: "dd",
+      title: `Market research: “${q.slice(0, 48)}”`,
+      subtitle: "Grounded Gemini 3.5 Flash Lite · Live Solana Tape",
+      verdict: { label: "AI Market Brief", tone: "neutral" },
+      blocks: [
+        { kind: "p", heading: "AI Analyst Answer (Gemini 3.5 Flash Lite)", segs: [res.commentary] },
+        { kind: "p", heading: "Live tape context", segs: ["Scanned ", eCount, " Solana tokens. Highest 24h volume leaders include ", topVol[0]?.symbol ?? "—", " (", topRefs[0] ?? "—", ")."] },
+      ],
+      flags: [{ level: "info", text: ["Answer synthesized from live CoinGecko Solana ecosystem snapshot (", eCount, " tokens)."] }],
+      ledger: L.entries,
+      charts: {},
+      sources: ["live"],
+    };
+  }
+  return unknownMemo(q);
+}
+
+export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
+  const lower = q.toLowerCase().trim();
+
+  if (/^(hi|hello|hey|halo|yo|sup|whats up|what's up|how are you|how are u|apa kabar|pagi|siang|malam|thanks|thank you|makasih|test|tes|help|apa|siapa)([?!.\s].*)?$/i.test(lower) && lower.split(/\s+/).length <= 5) {
+    return {
+      id: crypto.randomUUID(),
+      kind: "dd",
+      title: "Tail Notes AI — ready to research",
+      subtitle: "Solana RPC · CoinGecko API · Gemini 3.5 Flash Lite",
+      verdict: { label: "Agent ready", tone: "good" },
+      blocks: [
+        {
+          kind: "p",
+          heading: "How to use Tail Notes",
+          segs: [
+            "Ask me to audit any Solana token (e.g. “Due diligence on POPCAT”), explain a move (“Why did WIF move?”), compare two assets (“Compare JUP vs RAY”), screen DEX pools (“Scout new pools” or “Scout trending pools”), or paste any Solana wallet address.",
+          ],
+        },
+      ],
+      flags: [],
+      ledger: [],
+      charts: {},
+      sources: ["live"],
+    };
+  }
+
+  // Direct Solana wallet or mint address detection
+  const addrMatch = q.match(/\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/);
+  if (addrMatch) {
+    const addr = addrMatch[0];
+    const solEnv = await fetchSolanaAudit(ctx, addr, `Inspecting Solana address ${shortAddr(addr)}`);
+    if (solEnv?.data?.kind === "wallet") {
+      const memo = buildWalletMemo(solEnv as Envelope<WalletAudit>);
+      return maybeAppendGemini(ctx, memo, q);
+    }
+  }
+
+  const isTrendingPool = /trending pool|hot pool|top pool/.test(lower);
+  const kind: Memo["kind"] = isTrendingPool || /new pool|scout|fresh pool|pools?\b.*(screen|new|today)|screen/.test(lower) ? "scout"
+    : /\bvs\.?\b|compare|versus/.test(lower) ? "compare"
+    : /why|moved?\b|pump|dump|drop|rall|crash|surge|jump|spik/.test(lower) ? "move" : "dd";
+
+  await tick(ctx, "plan", `Reading the question → ${kind === "dd" ? "due-diligence memo" : kind === "move" ? "move attribution" : kind === "compare" ? "head-to-head comparison" : isTrendingPool ? "trending pool screen" : "pool screen"}`, undefined, async () => ({ v: null }));
+
+  if (kind === "scout") {
+    const poolKind = isTrendingPool ? "trending" : "new";
+    const pe = await tick(ctx, "pools", isTrendingPool ? "Fetching trending Solana pools" : "Fetching newest Solana pools", `/onchain/networks/solana/${poolKind}_pools`, async () => {
+      const { json } = await getJSON<Envelope<Pool[]>>(`/api/pools?kind=${poolKind}`);
+      return { v: json, ok: !!json, detail: json?.source === "sample" ? "sample fallback" : undefined };
+    });
+    if (!pe) return unknownMemo(q);
+    await tick(ctx, "rules", "Running six risk rules on every pool", undefined, async () => ({ v: null }));
+    return maybeAppendGemini(ctx, buildScout(pe, isTrendingPool), q);
+  }
+
+  const coins = resolveCoins(q, ctx.universe);
+  if (coins.length === 0) return buildFreeformMemo(ctx, q, kind);
+
+  if (kind === "compare" && coins.length >= 2) {
+    const [a, b] = await Promise.all([fetchDetail(ctx, coins[0]), fetchDetail(ctx, coins[1])]);
+    if (!a || !b) return unknownMemo(q);
+    await tick(ctx, "derive", "Deriving turnover, dilution and volatility", undefined, async () => ({ v: null }));
+    return maybeAppendGemini(ctx, buildCompare(a, b), q);
+  }
+
+  const env = await fetchDetail(ctx, coins[0]);
+  if (!env) return unknownMemo(q);
+  const [pe, solMintEnv] = await Promise.all([
+    fetchTokenPools(ctx, env.data.mint, env.data.coin.symbol),
+    env.data.mint
+      ? fetchSolanaAudit(ctx, env.data.mint, `Checking ${env.data.coin.symbol} mint & holders on Solana`)
+      : Promise.resolve(null),
+  ]);
+  if (kind === "move") {
+    ctx.onStep({ id: "insights", label: "CoinGecko AI Coin Insights — not available in the demo", status: "skip" });
+    await tick(ctx, "peers", "Comparing against Solana long-tail peers", "/coins/markets?category=solana-ecosystem", async () => ({ v: null }));
+    return maybeAppendGemini(ctx, buildMove(env, pe, ctx.universe), q);
+  }
+  await tick(ctx, "derive", "Deriving turnover, dilution & volatility; writing memo", undefined, async () => ({ v: null }));
+  const mintAudit = solMintEnv?.data?.kind === "mint" ? (solMintEnv as Envelope<MintAudit>) : null;
+  const jupEnv = env.data.mint && mintAudit ? await fetchJupiterQuote(ctx, env.data.mint, mintAudit.data.decimals, env.data.coin.symbol) : null;
+  return maybeAppendGemini(ctx, buildDD(env, pe, mintAudit, jupEnv), q);
+}

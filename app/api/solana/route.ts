@@ -1,0 +1,49 @@
+import { inspectSolanaAddress, isValidSolanaAddress } from "@/lib/solana";
+import { getWalletTokenPrices } from "@/lib/cg";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  const address = searchParams.get("address")?.trim() || "";
+
+  if (!address || !isValidSolanaAddress(address)) {
+    return Response.json({ error: "Invalid Solana address" }, { status: 400 });
+  }
+
+  try {
+    const data = await inspectSolanaAddress(address);
+    if (data.kind === "wallet") {
+      const mints = data.topAccounts.map((a) => a.mint);
+      const { solPriceUsd, prices, symbols } = await getWalletTokenPrices(mints);
+      let totalUsd = solPriceUsd ? data.solBalance * solPriceUsd : 0;
+      data.solPriceUsd = solPriceUsd;
+      data.topAccounts = data.topAccounts
+        .map((acc) => {
+          const p = prices[acc.mint] ?? prices[acc.mint.toLowerCase()] ?? null;
+          const val = p !== null ? acc.amount * p : null;
+          if (val !== null) totalUsd += val;
+          return {
+            ...acc,
+            symbol: symbols[acc.mint] ?? symbols[acc.mint.toLowerCase()] ?? undefined,
+            priceUsd: p,
+            valueUsd: val,
+          };
+        })
+        .sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1) || b.amount - a.amount);
+      data.totalUsd = totalUsd;
+    }
+
+    return Response.json({
+      source: "live",
+      fetchedAt: new Date().toISOString(),
+      endpoint: `Solana Mainnet-Beta RPC (${data.kind})`,
+      data,
+    });
+  } catch (err) {
+    return Response.json(
+      { error: err instanceof Error ? err.message : "Solana RPC lookup failed" },
+      { status: 500 }
+    );
+  }
+}
