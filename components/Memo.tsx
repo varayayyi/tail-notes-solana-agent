@@ -174,6 +174,41 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
   const [anchoring, setAnchoring] = useState(false);
   const [txSig, setTxSig] = useState<string | null>(null);
   const [anchorErr, setAnchorErr] = useState<string | null>(null);
+  const [verifyState, setVerifyState] = useState<"idle" | "checking" | "match" | "mismatch">("idle");
+
+  async function computeCanonicalHash() {
+    const canonical = JSON.stringify({
+      title: m.title,
+      kind: m.kind,
+      verdict: m.verdict,
+      ledger: m.ledger.map((e) => ({
+        endpoint: e.endpoint,
+        fetchedAt: e.fetchedAt,
+        id: e.id,
+        label: e.label,
+        source: e.source,
+        display: e.display,
+      })),
+    });
+    const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+    return Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+
+  async function handleVerifyAnchor() {
+    if (!txSig) return;
+    setVerifyState("checking");
+    try {
+      const expected = await computeCanonicalHash();
+      const conn = new Connection("https://api.devnet.solana.com", "confirmed");
+      const tx = await conn.getTransaction(txSig, { maxSupportedTransactionVersion: 0 });
+      const logs = (tx?.meta?.logMessages ?? []).join("\n");
+      setVerifyState(logs.includes(expected) ? "match" : "mismatch");
+    } catch {
+      setVerifyState("mismatch");
+    }
+  }
 
   async function handleAnchorDevnet() {
     const sol = (window as unknown as {
@@ -197,17 +232,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
       const payer = new PublicKey(publicKey.toString());
       const conn = new Connection("https://api.devnet.solana.com", "confirmed");
 
-      const canonical = JSON.stringify({
-        title: m.title,
-        kind: m.kind,
-        verdict: m.verdict,
-        ledger: m.ledger.map((e) => ({ id: e.id, label: e.label, display: e.display, endpoint: e.endpoint })),
-      });
-      const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
-      const fullHash = Array.from(new Uint8Array(hashBuf))
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-
+      const fullHash = await computeCanonicalHash();
       const memoText = `TailNotes|${m.kind}|score=${m.verdict?.score ?? "na"}|sha256=${fullHash}`;
       const ix = new TransactionInstruction({
         keys: [{ pubkey: payer, isSigner: true, isWritable: false }],
@@ -269,14 +294,30 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
         {m.sources.length > 0 && <span className="flex items-center gap-1.5">{live ? <SourceBadge s="live" /> : <SourceBadge s="sample" />}</span>}
         <span>{m.ledger.length} figures · all traced</span>
         {txSig ? (
-          <a
-            href={`https://explorer.solana.com/tx/${txSig}?cluster=devnet`}
-            target="_blank"
-            rel="noreferrer"
-            className="rounded-full border border-moss/40 bg-moss/10 px-2.5 py-0.5 text-[10px] text-moss hover:underline"
-          >
-            Anchored on Devnet ↗
-          </a>
+          <div className="flex items-center gap-2">
+            <a
+              href={`https://explorer.solana.com/tx/${txSig}?cluster=devnet`}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-full border border-moss/40 bg-moss/10 px-2.5 py-0.5 text-[10px] text-moss hover:underline"
+            >
+              Anchored on Devnet ↗
+            </a>
+            <button
+              type="button"
+              onClick={handleVerifyAnchor}
+              disabled={verifyState === "checking"}
+              className="rounded-full border border-ink/20 bg-paper px-2.5 py-0.5 text-[10px] text-ink hover:border-ember cursor-pointer"
+            >
+              {verifyState === "checking"
+                ? "Verifying..."
+                : verifyState === "match"
+                ? "Verified ✓"
+                : verifyState === "mismatch"
+                ? "Mismatch ✗"
+                : "Verify Anchor"}
+            </button>
+          </div>
         ) : (
           <button
             type="button"

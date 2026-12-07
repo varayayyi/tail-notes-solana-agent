@@ -27,6 +27,7 @@ export default function Home() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [tab, setTab] = useState<"ledger" | "pools">("pools");
   const [updated, setUpdated] = useState<string | null>(null);
+  const [phantomHint, setPhantomHint] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const busy = turns.some((t) => t.running);
 
@@ -96,13 +97,25 @@ export default function Home() {
             <div className="mt-0.5 hidden font-mono text-[9.5px] uppercase tracking-[0.16em] text-ink-3 sm:block">grounded research · solana long tail</div>
           </div>
         </div>
-        <div className="ml-auto flex items-center gap-2.5">
+        <div className="ml-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => ask("Audit wallet 5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9")}
+            className="hidden rounded-full border border-rule bg-paper px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ink-2 hover:border-ink hover:text-ink transition-colors cursor-pointer md:inline"
+          >
+            Try sample wallet
+          </button>
           <button
             type="button"
             onClick={async () => {
-              const sol = (window as unknown as { solana?: { isPhantom?: boolean; connect: () => Promise<{ publicKey: { toString: () => string } }> } }).solana;
+              const w = window as unknown as {
+                phantom?: { solana?: { isPhantom?: boolean; connect: () => Promise<{ publicKey: { toString: () => string } }> } };
+                solana?: { isPhantom?: boolean; connect: () => Promise<{ publicKey: { toString: () => string } }> };
+              };
+              const sol = w.phantom?.solana ?? w.solana;
               if (!sol?.isPhantom) {
-                ask("Audit wallet 5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9");
+                setPhantomHint("Install Phantom to connect");
+                setTimeout(() => setPhantomHint(null), 4000);
                 return;
               }
               try {
@@ -110,15 +123,16 @@ export default function Home() {
                 ask(`Audit wallet ${resp.publicKey.toString()}`);
               } catch { /* cancelled */ }
             }}
-            title="Connect Phantom (read-only) or audit sample Solana wallet"
+            title="Connect Phantom wallet (read-only)"
             className="rounded-full border border-ink/20 bg-card px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ink hover:border-ember hover:text-ember transition-colors cursor-pointer"
           >
             Connect Phantom
           </button>
-          <span title="Grounded AI agent combining Solana Mainnet-Beta RPC, CoinGecko API, and optional Gemini 2.5 Flash synthesis." className="hidden rounded-full border border-ember/40 bg-ember/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ember sm:inline">Solana · AI Agent</span>
+          {phantomHint && <span className="font-mono text-[10px] text-brick">{phantomHint}</span>}
+          <span title="Grounded AI agent combining Solana Mainnet-Beta RPC, CoinGecko API, and Gemini 3.5 Flash Lite synthesis." className="hidden rounded-full border border-ember/40 bg-ember/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ember sm:inline">Solana · AI Agent</span>
           <span className={"flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider " + (anySample ? "border-gold/40 bg-gold/10 text-gold" : "border-moss/30 bg-moss/10 text-moss")}>
             <i className={"h-1.5 w-1.5 rounded-full " + (anySample ? "bg-gold" : "bg-moss pulse-dot")} />
-            {anySample ? "Sample data" : "Live · CoinGecko"}
+            {anySample ? "Sample data" : "Powered by CoinGecko"}
           </span>
         </div>
       </header>

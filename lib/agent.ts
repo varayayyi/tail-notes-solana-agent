@@ -1,6 +1,6 @@
 import type { Block, Coin, CoinDetail, DataSource, Envelope, Flag, LedgerEntry, Memo, Pool, PoolVerdict, Seg, Step } from "./types";
 import type { MintAudit, WalletAudit } from "./solana";
-import { compact, pct, shortAddr, usd } from "./format";
+import { compact, pct, shortAddr, timeAgo, usd } from "./format";
 
 /** Grounded Solana & CoinGecko AI research agent. Fetches live CoinGecko market/pool data,
  *  Solana Mainnet-Beta RPC state, and Jupiter quotes, registering every figure in an Evidence Ledger
@@ -117,9 +117,11 @@ function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]>
 
   if (pe && pe.data.length > 0) {
     const top = pe.data[0];
+    const pPrice = L.add("Deepest pool price", usd(top.priceUsd), pe.endpoint, pe.fetchedAt, pe.source);
     const pLiq = L.add("Deepest Solana pool liquidity", compact(top.liquidity), pe.endpoint, pe.fetchedAt, pe.source, `https://www.geckoterminal.com/solana/pools/${top.address}`);
     const pVol = L.add("Deepest pool 24h volume", compact(top.vol24), pe.endpoint, pe.fetchedAt, pe.source);
-    blocks.push({ kind: "p", heading: "On-chain DEX pools", segs: [`Found ${pe.data.length} Solana DEX pool(s). Deepest is ${top.name} on ${top.dex} with `, pLiq, " liquidity and ", pVol, " 24h volume."] });
+    const pAge = L.add("Deepest pool age", timeAgo(top.createdAt), `${pe.endpoint} · pool_created_at`, pe.fetchedAt, pe.source);
+    blocks.push({ kind: "p", heading: "On-chain DEX pools", segs: [`Found ${pe.data.length} Solana DEX pool(s). Deepest is ${top.name} on ${top.dex} (created `, pAge, `) trading at `, pPrice, ` with `, pLiq, " liquidity and ", pVol, " 24h volume."] });
     if (top.liquidity < 25_000) { flags.push({ level: "high", text: ["Thin pool liquidity (", pLiq, ") — high slippage risk."] }); score -= 15; }
   } else {
     flags.push({ level: "info", text: ["No active Solana DEX pools returned by CoinGecko onchain API for this mint."] });
@@ -446,27 +448,82 @@ function buildScout(pe: Envelope<Pool[]>, isTrending = false): Memo {
   };
 }
 
-function unknownMemo(q: string): Memo {
+function unavailableMemo(q: string, reason: string): Memo {
   return {
-    id: crypto.randomUUID(), kind: "unknown", title: "I couldn't ground that", subtitle: "No matching token found on CoinGecko",
-    verdict: null, blocks: [{ kind: "p", heading: "Try one of these", segs: [`I looked for a token in “${q}” but couldn't match one. Ask about a ticker like JUP, BONK or POPCAT — e.g. “Due diligence on POPCAT”, “Why did WIF move?”, “Compare JUP vs RAY”, or “Scout new pools”.`] }],
-    flags: [], ledger: [], charts: {}, sources: [],
+    id: crypto.randomUUID(),
+    kind: "unknown",
+    title: "Live data unavailable",
+    subtitle: reason,
+    verdict: { label: "Try again", tone: "warn" },
+    blocks: [
+      {
+        kind: "p",
+        heading: "No fabricated memo",
+        segs: [`Could not complete “${q}” because ${reason}. No sample or fabricated figures were used.`],
+      },
+    ],
+    flags: [{ level: "med", text: [reason] }],
+    ledger: [],
+    charts: {},
+    sources: [],
   };
+}
+
+function normalizeNumToken(s: string): string {
+  return s.replace(/[\$,%\s+]/g, "").replace(/\.0+$/, "").toLowerCase();
+}
+
+function verifyGroundedText(text: string, allowedDisplays: string[]): string {
+  const normalizedAllowed = new Set(allowedDisplays.map(normalizeNumToken).filter(Boolean));
+  const sentences = text.split(/(?<=[.!?])\s+/);
+  const kept: string[] = [];
+
+  for (const sentence of sentences) {
+    const clean = sentence.replace(/\[E\d+(?:\s*,\s*E\d+)*\]/g, "");
+    const nums = clean.match(/(?:^|[\s(])[-+]?\$?\d[\d,]*(?:\.\d+)?(?:[KMBkmb]|%)?/g) ?? [];
+    let ok = true;
+    for (const raw of nums) {
+      const norm = normalizeNumToken(raw);
+      if (!norm) continue;
+      // Ignore small ordinal/period integers like "24" in "24h" or "7" in "7d" or "30" in "30d"
+      if (["24", "7", "30", "1", "10", "12"].includes(norm)) continue;
+      const matched = Array.from(normalizedAllowed).some(
+        (a) => a === norm || a.includes(norm) || norm.includes(a)
+      );
+      if (!matched) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && sentence.trim()) kept.push(sentence.trim());
+  }
+
+  return kept.join(" ");
 }
 
 function parseCitationSegs(text: string, ledger: LedgerEntry[]): Seg[] {
   const validIds = new Set(ledger.map((e) => e.id));
-  const parts = text.split(/(\[E\d+\])/g);
+  const verifiedText = verifyGroundedText(
+    text,
+    ledger.map((e) => e.display)
+  );
+  if (!verifiedText) return [];
+
+  const parts = verifiedText.split(/(\[E\d+(?:\s*,\s*E\d+)*\])/g);
   const segs: Seg[] = [];
   for (const part of parts) {
-    const m = part.match(/^\[(E\d+)\]$/);
-    if (m) {
-      if (validIds.has(m[1])) segs.push({ ref: m[1] });
+    const group = part.match(/^\[(E\d+(?:\s*,\s*E\d+)*)\]$/);
+    if (group) {
+      const ids = group[1].split(/\s*,\s*/).filter((id) => validIds.has(id));
+      ids.forEach((id, idx) => {
+        if (idx > 0) segs.push(", ");
+        segs.push({ ref: id });
+      });
     } else if (part) {
       segs.push(part);
     }
   }
-  return segs.length > 0 ? segs : [text];
+  return segs;
 }
 
 async function maybeAppendGemini(ctx: Ctx, memo: Memo, question: string): Promise<Memo> {
@@ -484,11 +541,14 @@ async function maybeAppendGemini(ctx: Ctx, memo: Memo, question: string): Promis
     }
   });
   if (res?.commentary) {
-    memo.blocks.push({
-      kind: "p",
-      heading: "AI Analyst Synthesis (Gemini 3.5 Flash Lite)",
-      segs: parseCitationSegs(res.commentary, memo.ledger),
-    });
+    const segs = parseCitationSegs(res.commentary, memo.ledger);
+    if (segs.length > 0) {
+      memo.blocks.push({
+        kind: "p",
+        heading: "AI Analyst Synthesis (Gemini 3.5 Flash Lite)",
+        segs,
+      });
+    }
   }
   return memo;
 }
@@ -561,6 +621,19 @@ async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promi
   }
 
   if (res?.commentary) {
+    const allowedUniverse = ctx.universe.slice(0, 40).flatMap((c) => [
+      usd(c.price),
+      compact(c.mcap),
+      compact(c.vol24),
+      String(c.price),
+      String(c.mcap),
+      String(c.vol24),
+      c.chg24.toFixed(2),
+      c.chg24.toFixed(1),
+      c.chg7d != null ? c.chg7d.toFixed(2) : "",
+    ]);
+    const verified = verifyGroundedText(res.commentary, allowedUniverse);
+    if (!verified) return unavailableMemo(q, "AI market summary failed grounding verification");
     return {
       id: crypto.randomUUID(),
       kind: "dd",
@@ -568,16 +641,16 @@ async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promi
       subtitle: "Grounded Gemini 3.5 Flash Lite · Live Solana Tape",
       verdict: { label: "AI Market Brief", tone: "neutral" },
       blocks: [
-        { kind: "p", heading: "AI Analyst Answer (Gemini 3.5 Flash Lite)", segs: [res.commentary] },
+        { kind: "p", heading: "AI Analyst Answer (Gemini 3.5 Flash Lite)", segs: [verified] },
         { kind: "p", heading: "Live tape context", segs: ["Scanned ", eCount, " Solana tokens. Highest 24h volume leaders include ", topVol[0]?.symbol ?? "—", " (", topRefs[0] ?? "—", ")."] },
       ],
-      flags: [{ level: "info", text: ["Answer synthesized from live CoinGecko Solana ecosystem snapshot (", eCount, " tokens)."] }],
+      flags: [{ level: "info", text: ["Answer verified against live CoinGecko Solana ecosystem snapshot (", eCount, " tokens)."] }],
       ledger: L.entries,
       charts: {},
       sources: ["live"],
     };
   }
-  return unknownMemo(q);
+  return unavailableMemo(q, "no matching live CoinGecko token was found");
 }
 
 export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
@@ -650,7 +723,9 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
       const { json } = await getJSON<Envelope<Pool[]>>(`/api/pools?kind=${poolKind}`);
       return { v: json, ok: !!json, detail: json?.source === "sample" ? "sample fallback" : undefined };
     });
-    if (!pe) return unknownMemo(q);
+    if (!pe || pe.source === "sample") {
+      return unavailableMemo(q, "CoinGecko onchain pool API was unavailable or rate-limited");
+    }
     return maybeAppendGemini(ctx, buildScout(pe, isTrendingPool), q);
   }
 
@@ -659,12 +734,16 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
 
   if (kind === "compare" && coins.length >= 2) {
     const [a, b] = await Promise.all([fetchDetail(ctx, coins[0]), fetchDetail(ctx, coins[1])]);
-    if (!a || !b) return unknownMemo(q);
+    if (!a || !b || a.source === "sample" || b.source === "sample") {
+      return unavailableMemo(q, "CoinGecko market data was unavailable or rate-limited");
+    }
     return maybeAppendGemini(ctx, buildCompare(a, b), q);
   }
 
   const env = await fetchDetail(ctx, coins[0]);
-  if (!env) return unknownMemo(q);
+  if (!env || env.source === "sample") {
+    return unavailableMemo(q, "CoinGecko market data was unavailable or rate-limited");
+  }
   const [pe, solMintEnv] = await Promise.all([
     fetchTokenPools(ctx, env.data.mint, env.data.coin.symbol),
     env.data.mint

@@ -1,5 +1,5 @@
 import type { Coin, CoinDetail, DataSource, Envelope, Pool } from "./types";
-import { SAMPLE_COINS, SAMPLE_POOLS, sampleDetail } from "./sample";
+import { SAMPLE_COINS, SAMPLE_POOLS } from "./sample";
 
 const plan = process.env.COINGECKO_API_PLAN === "pro" ? "pro" : "demo";
 const KEY = process.env.COINGECKO_API_KEY || "";
@@ -93,10 +93,7 @@ export async function getCoin(id: string): Promise<Envelope<CoinDetail> | null> 
       chart: (chartRaw.prices ?? []) as [number, number][],
     };
     return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: detail };
-  } catch (e) {
-    const sd = sampleDetail(id);
-    if (sd) return { source: "sample", fetchedAt: new Date().toISOString(), endpoint, data: sd, note: "SAMPLE data (CoinGecko unavailable)." };
-    if (String((e as Error).message).includes("404")) return null;
+  } catch {
     return null;
   }
 }
