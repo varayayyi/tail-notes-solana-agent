@@ -1,5 +1,6 @@
 import type { Block, Coin, CoinDetail, DataSource, Envelope, Flag, LedgerEntry, Memo, Pool, PoolVerdict, Seg, Step } from "./types";
-import type { MintAudit, WalletAudit } from "./solana";
+import type { MintAudit, ProgramAudit, WalletAudit } from "./solana";
+import { verifyGroundedText } from "./grounding";
 import { compact, pct, shortAddr, timeAgo, usd } from "./format";
 
 /** Grounded Solana & CoinGecko AI research agent. Fetches live CoinGecko market/pool data,
@@ -76,11 +77,35 @@ async function fetchJupiterQuote(ctx: Ctx, mint: string, decimals: number, symbo
   });
 }
 
-async function fetchSolanaAudit(ctx: Ctx, address: string, label: string): Promise<Envelope<MintAudit | WalletAudit> | null> {
+async function fetchSolanaAudit(ctx: Ctx, address: string, label: string): Promise<Envelope<MintAudit | WalletAudit | ProgramAudit> | null> {
   return tick(ctx, "sol-" + address.slice(0, 8), label, `Solana RPC · ${shortAddr(address)}`, async () => {
-    const { json } = await getJSON<Envelope<MintAudit | WalletAudit>>(`/api/solana?address=${encodeURIComponent(address)}`);
-    return { v: json, ok: !!json, detail: json?.data?.kind === "mint" ? "mint security" : json?.data?.kind === "wallet" ? "wallet on-chain" : "rpc unavailable" };
+    const { json } = await getJSON<Envelope<MintAudit | WalletAudit | ProgramAudit>>(`/api/solana?address=${encodeURIComponent(address)}`);
+    return { v: json, ok: !!json, detail: json?.data?.kind === "mint" ? "mint security" : json?.data?.kind === "program" ? "program account" : json?.data?.kind === "wallet" ? "wallet on-chain" : "rpc unavailable" };
   });
+}
+
+function buildProgramMemo(solEnv: Envelope<ProgramAudit>): Memo {
+  const L = new Ledger();
+  const p = solEnv.data;
+  const eSol = L.add("Program account rent SOL", `${p.solBalance.toFixed(4)} SOL`, `${solEnv.endpoint} · getParsedAccountInfo`, solEnv.fetchedAt, "live", `https://solscan.io/account/${p.address}`);
+  return {
+    id: crypto.randomUUID(),
+    kind: "dd",
+    title: `Program account ${shortAddr(p.address)} — executable`,
+    subtitle: `Owner ${shortAddr(p.owner)} · Solana Program`,
+    verdict: { label: "Program account", tone: "neutral" },
+    blocks: [
+      {
+        kind: "p",
+        heading: "Executable Solana program",
+        segs: [`Address ${shortAddr(p.address)} is an executable on-chain Solana program (owner ${shortAddr(p.owner)}), not a user wallet. Its program account holds `, eSol, ` for rent.`],
+      },
+    ],
+    flags: [{ level: "info", text: ["Executable account detected via Solana RPC (executable=true) — omitted wallet portfolio table."] }],
+    ledger: L.entries,
+    charts: {},
+    sources: ["live"],
+  };
 }
 
 function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]> | null, jupEnv: Envelope<JupQuote> | null): Memo {
@@ -470,79 +495,6 @@ function unavailableMemo(q: string, reason: string): Memo {
   };
 }
 
-type ParsedNum = { val: number; sign: -1 | 0 | 1; hasPct: boolean; hasUsd: boolean };
-
-function parseNumToken(raw: string): ParsedNum | null {
-  const s = raw.trim();
-  const sign: -1 | 0 | 1 = s.startsWith("-") ? -1 : s.startsWith("+") ? 1 : 0;
-  const hasPct = s.includes("%");
-  const hasUsd = s.includes("$");
-  const multMatch = s.match(/([KMBTkmbt])%?$/);
-  const multChar = multMatch?.[1]?.toUpperCase();
-  const mult =
-    multChar === "K" ? 1e3 : multChar === "M" ? 1e6 : multChar === "B" ? 1e9 : multChar === "T" ? 1e12 : 1;
-  const numStr = s.replace(/[^0-9.]/g, "");
-  if (!numStr) return null;
-  const base = Number(numStr);
-  if (!Number.isFinite(base)) return null;
-  return { val: base * mult, sign, hasPct, hasUsd };
-}
-
-function numsMatch(a: ParsedNum, b: ParsedNum): boolean {
-  // If both carry an explicit sign, signs must match; if ledger value is negative, positive-looking model token without '-' fails
-  if (b.sign === -1 && a.sign !== -1) return false;
-  if (a.sign === -1 && b.sign !== -1) return false;
-  if (a.val === 0 && b.val === 0) return true;
-  const max = Math.max(Math.abs(a.val), Math.abs(b.val));
-  return Math.abs(a.val - b.val) / max <= 0.03;
-}
-
-function verifyGroundedText(text: string, ledger: LedgerEntry[], requireCitation = true): string {
-  const parsedLedger = new Map<string, ParsedNum>();
-  const allLedgerNums: ParsedNum[] = [];
-  for (const e of ledger) {
-    const p = parseNumToken(e.display);
-    if (p) {
-      parsedLedger.set(e.id, p);
-      allLedgerNums.push(p);
-    }
-  }
-
-  const sentences = text.split(/(?<=[.!?])\s+/);
-  const kept: string[] = [];
-
-  for (const sentence of sentences) {
-    const refIds = Array.from(sentence.matchAll(/\[(E\d+(?:\s*,\s*E\d+)*)\]/g))
-      .flatMap((m) => m[1].split(/\s*,\s*/));
-    // Strip citations and time-unit numbers (e.g. 24h, 7d, 30d, 1h, 2h)
-    const stripped = sentence
-      .replace(/\[E\d+(?:\s*,\s*E\d+)*\]/g, "")
-      .replace(/\b\d+(?:\.\d+)?\s*(?:h|hr|hrs|d|w|m|mo|y|yr|yrs)\b/gi, "");
-
-    const rawNums = stripped.match(/[-+]?\$?\d[\d,]*(?:\.\d+)?(?:[KMBTkmbt]|%)?/g) ?? [];
-    if (rawNums.length > 0 && requireCitation && refIds.length === 0) {
-      continue;
-    }
-
-    let ok = true;
-    for (const raw of rawNums) {
-      const p = parseNumToken(raw);
-      if (!p) continue;
-      const pool = refIds.length > 0
-        ? refIds.map((id) => parsedLedger.get(id)).filter((x): x is ParsedNum => !!x)
-        : allLedgerNums;
-      const matched = pool.some((target) => numsMatch(p, target)) || allLedgerNums.some((target) => numsMatch(p, target));
-      if (!matched) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok && sentence.trim()) kept.push(sentence.trim());
-  }
-
-  return kept.join(" ");
-}
-
 function parseCitationSegs(text: string, ledger: LedgerEntry[]): Seg[] {
   const validIds = new Set(ledger.map((e) => e.id));
   const verifiedText = verifyGroundedText(text, ledger, true);
@@ -743,6 +695,9 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
         charts: {},
         sources: [],
       };
+    }
+    if (solEnv.data.kind === "program") {
+      return buildProgramMemo(solEnv as Envelope<ProgramAudit>);
     }
     if (solEnv.data.kind === "wallet") {
       const memo = buildWalletMemo(solEnv as Envelope<WalletAudit>);

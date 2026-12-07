@@ -48,12 +48,29 @@ export type WalletAudit = {
   topAccounts: WalletAccountItem[];
 };
 
-export async function inspectSolanaAddress(address: string): Promise<MintAudit | WalletAudit> {
+export type ProgramAudit = {
+  kind: "program";
+  address: string;
+  executable: true;
+  owner: string;
+  solBalance: number;
+};
+
+export async function inspectSolanaAddress(address: string): Promise<MintAudit | WalletAudit | ProgramAudit> {
   const clean = address.trim();
   const connection = new Connection(getSolanaRpcUrl(), { commitment: "confirmed" });
   const pubkey = new PublicKey(clean);
 
   const info = await connection.getParsedAccountInfo(pubkey);
+  if (info.value?.executable) {
+    return {
+      kind: "program",
+      address: clean,
+      executable: true,
+      owner: info.value.owner.toBase58(),
+      solBalance: Number(info.value.lamports) / LAMPORTS_PER_SOL,
+    };
+  }
   const data = info.value?.data;
 
   if (data && typeof data === "object" && "parsed" in data) {

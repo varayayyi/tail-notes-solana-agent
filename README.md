@@ -16,7 +16,7 @@ Built for the **Long Tail: AI Agents with CoinGecko Data** track (Superteam Earn
   - `02 Why did it move?`: Compares 24h performance against Solana long-tail peers, volume turnover, and pool activity.
   - `03 Head to head`: Side-by-side comparison table and 30-day charts with every cell sourced.
   - `04 New-pool scout` & `Trending-pool scout`: Screens freshly created (`createdAt` sorted) or trending Solana DEX pools against 6 quantitative risk rules.
-- **Direct SPL Mint & Wallet Audits:** Paste any SPL token mint (even unlisted on CoinGecko) for direct on-chain security + DEX pool + Jupiter quote inspection, or connect Phantom (read-only) / click **Try sample wallet** for USD-enriched wallet holdings.
+- **Direct SPL Mint, Program & Wallet Audits:** Paste any SPL token mint (even unlisted on CoinGecko) for direct on-chain security + DEX pool + Jupiter quote inspection, automatically detects executable Solana program accounts (`executable=true`), or connect Phantom (read-only) / click **Try sample wallet** (public demo wallet `vines1…KPTg`) for USD-enriched wallet holdings.
 - **Devnet Audit Anchor & Verification:** Computes a deterministic canonical SHA-256 hash of the Evidence Ledger, records it on **Solana Devnet** via the Solana Memo Program, and lets anyone click **Verify Anchor** to check the on-chain hash against the current memo.
 - **Grounded AI Synthesis (`/api/llm`):** Uses **Gemini 3.5 Flash Lite** with post-generation numeric & `[E#]` citation verification (and per-IP rate limiting).
 

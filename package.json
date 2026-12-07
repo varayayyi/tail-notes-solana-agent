@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev -p 3001",
     "build": "next build",
-    "start": "next start -p 3001"
+    "start": "next start -p 3001",
+    "test": "node --experimental-strip-types --test lib/grounding.test.mjs"
   },
   "dependencies": {
     "@solana/web3.js": "^3.2.1",
