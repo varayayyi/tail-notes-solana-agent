@@ -70,29 +70,44 @@ export async function getMarkets(): Promise<Envelope<Coin[]>> {
   }
 }
 
+function buildCoinDetail(d: any, chartRaw: any): CoinDetail {
+  const md = d.market_data ?? {};
+  const coin: Coin = {
+    id: d.id, symbol: String(d.symbol).toUpperCase(), name: d.name, image: d.image?.small ?? d.image?.large ?? "",
+    price: md.current_price?.usd ?? 0, mcap: md.market_cap?.usd ?? 0, rank: d.market_cap_rank ?? null,
+    vol24: md.total_volume?.usd ?? 0, chg24: md.price_change_percentage_24h ?? 0, chg7d: md.price_change_percentage_7d ?? null,
+    ath: md.ath?.usd ?? 0, athChg: md.ath_change_percentage?.usd ?? 0, high24: md.high_24h?.usd ?? 0, low24: md.low_24h?.usd ?? 0,
+    circ: md.circulating_supply ?? null, maxSupply: md.max_supply ?? null, totalSupply: md.total_supply ?? null,
+    fdv: md.fully_diluted_valuation?.usd ?? null, spark: md.sparkline_7d?.price ?? [],
+  };
+  return {
+    coin,
+    categories: (d.categories ?? []).filter(Boolean).slice(0, 5),
+    mint: d.platforms?.solana || null,
+    description: String(d.description?.en ?? "").replace(/<[^>]+>/g, "").slice(0, 280),
+    homepage: d.links?.homepage?.[0] || null,
+    chart: (chartRaw?.prices ?? []) as [number, number][],
+  };
+}
+
 export async function getCoin(id: string): Promise<Envelope<CoinDetail> | null> {
   const endpoint = `/coins/${id}`;
   try {
     const d = await cg<any>(`/coins/${encodeURIComponent(id)}?localization=false&tickers=false&community_data=false&developer_data=false&sparkline=true`, 300_000);
     const chartRaw = await cg<any>(`/coins/${encodeURIComponent(id)}/market_chart?vs_currency=usd&days=30&interval=daily`, 300_000);
-    const md = d.market_data ?? {};
-    const coin: Coin = {
-      id: d.id, symbol: String(d.symbol).toUpperCase(), name: d.name, image: d.image?.small ?? d.image?.large ?? "",
-      price: md.current_price?.usd ?? 0, mcap: md.market_cap?.usd ?? 0, rank: d.market_cap_rank ?? null,
-      vol24: md.total_volume?.usd ?? 0, chg24: md.price_change_percentage_24h ?? 0, chg7d: md.price_change_percentage_7d ?? null,
-      ath: md.ath?.usd ?? 0, athChg: md.ath_change_percentage?.usd ?? 0, high24: md.high_24h?.usd ?? 0, low24: md.low_24h?.usd ?? 0,
-      circ: md.circulating_supply ?? null, maxSupply: md.max_supply ?? null, totalSupply: md.total_supply ?? null,
-      fdv: md.fully_diluted_valuation?.usd ?? null, spark: md.sparkline_7d?.price ?? [],
-    };
-    const detail: CoinDetail = {
-      coin,
-      categories: (d.categories ?? []).filter(Boolean).slice(0, 5),
-      mint: d.platforms?.solana || null,
-      description: String(d.description?.en ?? "").replace(/<[^>]+>/g, "").slice(0, 280),
-      homepage: d.links?.homepage?.[0] || null,
-      chart: (chartRaw.prices ?? []) as [number, number][],
-    };
-    return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: detail };
+    return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: buildCoinDetail(d, chartRaw) };
+  } catch {
+    return null;
+  }
+}
+
+export async function getCoinByContract(mint: string): Promise<Envelope<CoinDetail> | null> {
+  const endpoint = `/coins/solana/contract/${mint}`;
+  try {
+    const d = await cg<any>(`/coins/solana/contract/${encodeURIComponent(mint)}`, 300_000);
+    if (!d?.id) return null;
+    const chartRaw = await cg<any>(`/coins/${encodeURIComponent(d.id)}/market_chart?vs_currency=usd&days=30&interval=daily`, 300_000).catch(() => ({ prices: [] }));
+    return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: buildCoinDetail(d, chartRaw) };
   } catch {
     return null;
   }

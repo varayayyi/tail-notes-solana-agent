@@ -36,15 +36,38 @@ export async function GET(req: Request) {
         .slice(0, 3)
         .join(" → ");
 
+      let sellOutSol: number | null = null;
+      let roundTripLossPct: number | null = null;
+      let sellable = false;
+      try {
+        const sellUrl = url.includes("lite-api.jup.ag")
+          ? `https://lite-api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(outputMint)}&outputMint=${SOL_MINT}&amount=${encodeURIComponent(q.outAmount)}&slippageBps=50`
+          : `https://quote-api.jup.ag/v6/quote?inputMint=${encodeURIComponent(outputMint)}&outputMint=${SOL_MINT}&amount=${encodeURIComponent(q.outAmount)}&slippageBps=50`;
+        const sellRes = await fetch(sellUrl, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+        if (sellRes.ok) {
+          const sq = (await sellRes.json()) as { outAmount?: string };
+          if (sq.outAmount && Number(sq.outAmount) > 0) {
+            sellOutSol = Number(sq.outAmount) / ONE_SOL_LAMPORTS;
+            roundTripLossPct = Math.max(0, (1 - sellOutSol) * 100);
+            sellable = true;
+          }
+        }
+      } catch {
+        // leave sellOutSol null if sell-side quote timed out
+      }
+
       return Response.json({
         source: "live",
         fetchedAt: new Date().toISOString(),
-        endpoint: "Jupiter Swap Quote API (1 SOL)",
+        endpoint: "Jupiter Swap Quote API (1 SOL round-trip)",
         data: {
           inSol: 1,
           outUi,
           priceImpactPct: impactPct,
           route: route || "Jupiter Aggregator",
+          sellOutSol,
+          roundTripLossPct,
+          sellable,
         },
       });
     } catch {

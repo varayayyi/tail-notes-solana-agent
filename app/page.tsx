@@ -28,6 +28,7 @@ export default function Home() {
   const [tab, setTab] = useState<"ledger" | "pools">("pools");
   const [updated, setUpdated] = useState<string | null>(null);
   const [phantomHint, setPhantomHint] = useState<string | null>(null);
+  const [drawer, setDrawer] = useState<"none" | "ledger" | "tape">("none");
   const endRef = useRef<HTMLDivElement>(null);
   const busy = turns.some((t) => t.running);
 
@@ -201,7 +202,11 @@ export default function Home() {
             </form>
             <div className="mx-auto mt-2 flex max-w-[760px] flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-ink-3">
               <span>Powered by <a className="text-ink-2 underline decoration-dotted hover:text-ember" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">CoinGecko API</a>{updated && <> · tape updated {new Date(updated).toLocaleTimeString("en-GB")}</>}</span>
-              <span>Solana RPC + Grounded AI · not financial advice</span>
+              <span className="flex items-center gap-2">
+                <button type="button" onClick={() => setDrawer("tape")} className="rounded border border-rule bg-card px-2 py-0.5 text-[10px] text-ink-2 hover:text-ink lg:hidden">Tape ({coins.length})</button>
+                <button type="button" onClick={() => setDrawer("ledger")} className="rounded border border-rule bg-card px-2 py-0.5 text-[10px] text-ink-2 hover:text-ink xl:hidden">Ledger {activeMemo ? `(${activeMemo.ledger.length})` : ""}</button>
+                <span>Solana RPC + Grounded AI · not financial advice</span>
+              </span>
             </div>
           </div>
         </main>
@@ -223,6 +228,24 @@ export default function Home() {
           </div>
         </aside>
       </div>
+
+      {drawer !== "none" && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-ink/35 backdrop-blur-[1px] xl:hidden" onClick={() => setDrawer("none")}>
+          <div className="flex h-full w-full max-w-[360px] flex-col border-l border-rule bg-paper shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-rule px-4 py-3 font-mono text-[11px] uppercase tracking-[0.14em]">
+              <span>{drawer === "tape" ? "The Tape" : "Evidence ledger"}</span>
+              <button type="button" onClick={() => setDrawer("none")} className="rounded border border-rule bg-card px-2 py-0.5 text-[10px] text-ink-2 hover:text-ink">Close</button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto pt-2">
+              {drawer === "tape" ? (
+                <Tape coins={coins} source={src} loading={loading} onPick={(c) => { setDrawer("none"); ask(`Write a due-diligence memo on ${c.symbol}`); }} />
+              ) : (
+                <Ledger entries={activeMemo?.ledger ?? []} hot={hot} pinned={pinned} setHot={setHot} />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

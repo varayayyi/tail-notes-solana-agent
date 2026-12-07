@@ -68,7 +68,15 @@ function chartStats(chart: [number, number][]) {
   return { chg30: (p[p.length - 1] / p[0] - 1) * 100, vol: sd(rets), lo: Math.min(...p), hi: Math.max(...p) };
 }
 
-type JupQuote = { inSol: number; outUi: number; priceImpactPct: number; route: string };
+type JupQuote = {
+  inSol: number;
+  outUi: number;
+  priceImpactPct: number;
+  route: string;
+  sellOutSol?: number | null;
+  roundTripLossPct?: number | null;
+  sellable?: boolean;
+};
 
 async function fetchJupiterQuote(ctx: Ctx, mint: string, decimals: number, symbol: string): Promise<Envelope<JupQuote> | null> {
   return tick(ctx, "jup-" + mint.slice(0, 6), `Checking live 1 SOL → ${symbol} quote on Jupiter`, "Jupiter Quote API", async () => {
@@ -125,17 +133,23 @@ function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]>
   else flags.push({ level: "low", text: ["On-chain mint authority is ", mintAuth, " (fixed supply)."] });
 
   if (m.freezeAuthority) { flags.push({ level: "med", text: ["On-chain freeze authority is ", freezeAuth, "."] }); score -= 12; }
-  if (top10 && m.top10HolderPct && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply."] }); score -= 10; }
+  if (m.tokenProgram === "spl-token-2022" && m.extensions.length > 0) {
+    const extList = m.extensions.join(", ");
+    const risky = m.extensions.some((e) => /transferFee|permanentDelegate|nonTransferable|mintClose/i.test(e));
+    flags.push({ level: risky ? "high" : "info", text: [`Token-2022 extensions detected: ${extList}.`] });
+    if (risky) score -= 12;
+  }
+  if (top10 && m.top10HolderPct && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply (excluding burn addresses)."] }); score -= 10; }
 
   const blocks: Block[] = [
     {
       kind: "p",
       heading: "Solana on-chain mint security",
       segs: [
-        `Direct Solana RPC audit for mint ${shortAddr(m.mint)}: total supply is `, eSupply,
+        `Direct Solana RPC audit for ${m.tokenProgram} mint ${shortAddr(m.mint)}: total supply is `, eSupply,
         ` (${m.decimals} decimals). Mint authority is `, mintAuth,
         ", freeze authority is ", freezeAuth,
-        ...(top10 ? [", and top-10 accounts hold ", top10, " of supply."] : ["."]),
+        ...(top10 ? [", and top-10 non-burn accounts hold ", top10, " of supply."] : ["."]),
       ],
     },
   ];
@@ -157,7 +171,10 @@ function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]>
     const j = jupEnv.data;
     const eOut = L.add("1 SOL swap quote", `${j.outUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} tokens`, jupEnv.endpoint, jupEnv.fetchedAt, "live", `https://jup.ag/swap/SOL-${m.mint}`);
     const eImp = L.add("1 SOL price impact", `${j.priceImpactPct.toFixed(3)}%`, `${jupEnv.endpoint} · priceImpactPct`, jupEnv.fetchedAt, "live");
-    blocks.push({ kind: "p", heading: "Jupiter live swap quote", segs: [`Swapping 1 SOL via ${j.route} quotes `, eOut, " with ", eImp, " price impact."] });
+    const sellSegs: Seg[] = j.sellable && j.sellOutSol != null && j.roundTripLossPct != null
+      ? [" Sell-side reverse quote returns ", L.add("Round-trip return (SOL)", `${j.sellOutSol.toFixed(4)} SOL`, `${jupEnv.endpoint} · reverse`, jupEnv.fetchedAt, "live"), " (", L.add("Round-trip spread/loss", `${j.roundTripLossPct.toFixed(2)}%`, `${jupEnv.endpoint} · roundTripLoss`, jupEnv.fetchedAt, "live"), ")."]
+      : [" Sell-side reverse quote could not be confirmed."];
+    blocks.push({ kind: "p", heading: "Jupiter live swap quote", segs: [`Swapping 1 SOL via ${j.route} quotes `, eOut, " with ", eImp, " price impact.", ...sellSegs] });
   }
 
   return {
@@ -184,6 +201,19 @@ function buildWalletMemo(solEnv: Envelope<WalletAudit>): Memo {
   const eSpl = L.add("Held SPL token accounts", String(w.splTokenCount), `${ep} · getParsedTokenAccountsByOwner`, at, "live", `https://solscan.io/account/${w.address}`);
   const eTx = L.add("Recent transactions (window=20)", String(w.recentTxCount), `${ep} · getSignaturesForAddress`, at, "live", `https://solscan.io/account/${w.address}`);
 
+  const totalUsd = w.totalUsd ?? 0;
+  const stableUsd = w.topAccounts
+    .filter((a) => a.symbol === "USDC" || a.symbol === "USDT" || a.symbol === "PYUSD")
+    .reduce((sum, a) => sum + (a.valueUsd ?? 0), 0);
+  const eStableShare = totalUsd > 0
+    ? L.add("Stablecoin share", `${((stableUsd / totalUsd) * 100).toFixed(1)}%`, `Derived · stablecoin / totalUsd`, at, "live")
+    : null;
+  const pricedSorted = w.topAccounts.filter((a) => (a.valueUsd ?? 0) > 0).sort((a, b) => (b.valueUsd ?? 0) - (a.valueUsd ?? 0));
+  const topHolding = pricedSorted[0];
+  const eTopHolding = topHolding && totalUsd > 0
+    ? L.add(`Top holding (${topHolding.symbol || shortAddr(topHolding.mint)})`, usd(topHolding.valueUsd ?? 0), `CoinGecko /simple/token_price/solana`, at, "live")
+    : null;
+
   const fmtTiny = (v: number) => (v > 0 && v < 0.0001 ? "<$0.0001" : usd(v));
   const fmtAmt = (a: number) => (a >= 1_000_000 ? compact(a, "") : a.toLocaleString("en-US", { maximumFractionDigits: 4 }));
   const rows: Seg[][] = w.topAccounts.slice(0, 15).map((acc) => [
@@ -197,12 +227,23 @@ function buildWalletMemo(solEnv: Envelope<WalletAudit>): Memo {
   const flags: Flag[] = [
     { level: "info", text: ["Wallet inspected via Solana Mainnet-Beta RPC + CoinGecko API: ", eTotal, " across ", eSol, " and ", eSpl, " SPL token account(s)."] },
   ];
+  if (w.token2022Partial) {
+    flags.push({ level: "med", text: ["Token-2022 account RPC call failed — Token-2022 holdings may be incomplete."] });
+  }
   if (unpricedCount > 0) {
     flags.push({ level: "med", text: [`${unpricedCount} SPL token(s) in top holdings have no CoinGecko USD price feed (long-tail, micro-cap, or airdrop tokens).`] });
   }
 
   const blocks: Block[] = [
-    { kind: "p", heading: "Solana wallet snapshot", segs: [`Address ${shortAddr(w.address)} holds `, eTotal, " (", eSol, ") across ", eSpl, " SPL / Token-2022 token account(s), with ", eTx, " transaction(s) in the latest RPC window."] },
+    {
+      kind: "p",
+      heading: "Solana wallet snapshot",
+      segs: [
+        `Address ${shortAddr(w.address)} holds `, eTotal, " (", eSol, ") across ", eSpl, " SPL / Token-2022 token account(s), with ", eTx, " transaction(s) in the latest RPC window.",
+        ...(eStableShare ? [" Stablecoins account for ", eStableShare, " of priced value."] : []),
+        ...(eTopHolding ? [" Largest single priced position is ", eTopHolding, "."] : []),
+      ],
+    },
   ];
   if (rows.length > 0) {
     blocks.push({ kind: "table", heading: "Top on-chain SPL token holdings", cols: ["Token / Mint", "Balance", "Price", "Value (USD)"], rows });
@@ -354,16 +395,19 @@ function buildDD(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, solMint
     });
   }
 
-  if (jupEnv?.data) {
-    const j = jupEnv.data;
-    const eOut = L.add(`1 SOL → ${c.symbol} quote`, `${j.outUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${c.symbol}`, jupEnv.endpoint, jupEnv.fetchedAt, "live", `https://jup.ag/swap/SOL-${env.data.mint}`);
-    const eImp = L.add(`1 SOL swap price impact`, `${j.priceImpactPct.toFixed(3)}%`, `${jupEnv.endpoint} · priceImpactPct`, jupEnv.fetchedAt, "live");
-    blocks.push({
-      kind: "p",
-      heading: "Jupiter live swap quote",
-      segs: [`Swapping 1 SOL via ${j.route} currently quotes `, eOut, " with ", eImp, " price impact."],
-    });
-  }
+    if (jupEnv?.data) {
+      const j = jupEnv.data;
+      const eOut = L.add(`1 SOL → ${c.symbol} quote`, `${j.outUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${c.symbol}`, jupEnv.endpoint, jupEnv.fetchedAt, "live", `https://jup.ag/swap/SOL-${env.data.mint}`);
+      const eImp = L.add(`1 SOL swap price impact`, `${j.priceImpactPct.toFixed(3)}%`, `${jupEnv.endpoint} · priceImpactPct`, jupEnv.fetchedAt, "live");
+      const sellSegs: Seg[] = j.sellable && j.sellOutSol != null && j.roundTripLossPct != null
+        ? [" Reverse sell quote returns ", L.add(`${c.symbol} → SOL return`, `${j.sellOutSol.toFixed(4)} SOL`, `${jupEnv.endpoint} · reverse`, jupEnv.fetchedAt, "live"), " (", L.add("Round-trip spread", `${j.roundTripLossPct.toFixed(2)}%`, `${jupEnv.endpoint} · roundTripLoss`, jupEnv.fetchedAt, "live"), ")."]
+        : [];
+      blocks.push({
+        kind: "p",
+        heading: "Jupiter live swap quote",
+        segs: [`Swapping 1 SOL via ${j.route} currently quotes `, eOut, " with ", eImp, " price impact.", ...sellSegs],
+      });
+    }
 
   return {
     id: crypto.randomUUID(), kind: "dd",
@@ -705,10 +749,17 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
     }
     if (solEnv.data.kind === "mint") {
       const mintEnv = solEnv as Envelope<MintAudit>;
-      const [pe, jupEnv] = await Promise.all([
+      const [contractEnv, pe, jupEnv] = await Promise.all([
+        tick(ctx, "cg-contract-" + addr.slice(0, 8), "Checking CoinGecko Solana contract registry", `/coins/solana/contract/${shortAddr(addr)}`, async () => {
+          const { json } = await getJSON<Envelope<CoinDetail>>(`/api/coin/${encodeURIComponent(addr)}?by=contract`);
+          return { v: json, ok: !!json, detail: json ? json.data.coin.symbol : "unlisted — on-chain only" };
+        }),
         fetchTokenPools(ctx, addr, shortAddr(addr)),
         fetchJupiterQuote(ctx, addr, mintEnv.data.decimals, shortAddr(addr)),
       ]);
+      if (contractEnv) {
+        return maybeAppendGemini(ctx, buildDD(contractEnv, pe, mintEnv, jupEnv), q);
+      }
       return maybeAppendGemini(ctx, buildMintOnlyMemo(mintEnv, pe, jupEnv), q);
     }
   }

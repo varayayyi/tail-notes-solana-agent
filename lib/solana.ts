@@ -2,6 +2,10 @@ import { Connection, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 
 const TOKEN_PROGRAM_ID = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const TOKEN_2022_PROGRAM_ID = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+const BURN_OWNERS = new Set([
+  "11111111111111111111111111111111",
+  "1nc1nerator11111111111111111111111111111111",
+]);
 
 export function getSolanaRpcUrl(): string {
   return process.env.SOLANA_RPC_URL?.trim() || "https://api.mainnet-beta.solana.com";
@@ -19,12 +23,14 @@ export function isValidSolanaAddress(address: string): boolean {
 export type MintAudit = {
   kind: "mint";
   mint: string;
+  tokenProgram: "spl-token" | "spl-token-2022";
+  extensions: string[];
   decimals: number;
   supply: number;
   mintAuthority: string | null;
   freezeAuthority: string | null;
   top10HolderPct: number | null;
-  largestHolders: Array<{ address: string; amount: number; pct: number }>;
+  largestHolders: Array<{ address: string; owner?: string; amount: number; pct: number; isBurn?: boolean }>;
 };
 
 export type WalletAccountItem = {
@@ -45,6 +51,7 @@ export type WalletAudit = {
   recentTxCount: number;
   lastTxTime: string | null;
   splTokenCount: number;
+  token2022Partial?: boolean;
   topAccounts: WalletAccountItem[];
 };
 
@@ -81,29 +88,55 @@ export async function inspectSolanaAddress(address: string): Promise<MintAudit |
         supply?: string;
         mintAuthority?: string | null;
         freezeAuthority?: string | null;
+        extensions?: Array<{ extension?: string }>;
       };
     };
 
     if (parsed?.type === "mint") {
+      const isT22 = info.value?.owner.toBase58() === TOKEN_2022_PROGRAM_ID.toBase58();
+      const extensions = (parsed.info?.extensions ?? [])
+        .map((e) => e.extension)
+        .filter((e): e is string => Boolean(e));
       const decimals = parsed.info?.decimals ?? 0;
       const rawSupply = Number(parsed.info?.supply ?? "0");
       const supply = decimals > 0 ? rawSupply / Math.pow(10, decimals) : rawSupply;
       const largest = await connection.getTokenLargestAccounts(pubkey).catch(() => ({ value: [] }));
 
-      const largestHolders = largest.value.slice(0, 10).map((acc) => {
+      const topRaw = largest.value.slice(0, 10);
+      const ownerMap = new Map<string, string>();
+      if (topRaw.length > 0) {
+        const parsedHolders = await connection
+          .getMultipleParsedAccounts(topRaw.map((a) => a.address))
+          .catch(() => null);
+        parsedHolders?.value?.forEach((acc, i) => {
+          const d = acc?.data;
+          if (d && typeof d === "object" && "parsed" in d) {
+            const owner = (d.parsed as { info?: { owner?: string } })?.info?.owner;
+            if (owner) ownerMap.set(topRaw[i].address.toBase58(), owner);
+          }
+        });
+      }
+
+      const largestHolders = topRaw.map((acc) => {
+        const addrStr = acc.address.toBase58();
+        const owner = ownerMap.get(addrStr);
         const amount = acc.uiAmount ?? 0;
         const pct = supply > 0 ? (amount / supply) * 100 : 0;
-        return { address: acc.address.toBase58(), amount, pct };
+        const isBurn = owner ? BURN_OWNERS.has(owner) : false;
+        return { address: addrStr, owner, amount, pct, isBurn };
       });
 
+      const nonBurnHolders = largestHolders.filter((h) => !h.isBurn);
       const top10HolderPct =
-        supply > 0 && largestHolders.length > 0
-          ? largestHolders.reduce((sum, h) => sum + h.pct, 0)
+        supply > 0 && nonBurnHolders.length > 0
+          ? nonBurnHolders.reduce((sum, h) => sum + h.pct, 0)
           : null;
 
       return {
         kind: "mint",
         mint: clean,
+        tokenProgram: isT22 ? "spl-token-2022" : "spl-token",
+        extensions,
         decimals,
         supply,
         mintAuthority: parsed.info?.mintAuthority ?? null,
@@ -115,12 +148,20 @@ export async function inspectSolanaAddress(address: string): Promise<MintAudit |
   }
 
   // Otherwise treat as Wallet
-  const [lamports, sigs, spl, t22] = await Promise.all([
+  const [lamportsRes, sigsRes, splRes, t22Res] = await Promise.allSettled([
     connection.getBalance(pubkey),
-    connection.getSignaturesForAddress(pubkey, { limit: 20 }).catch(() => []),
+    connection.getSignaturesForAddress(pubkey, { limit: 20 }),
     connection.getParsedTokenAccountsByOwner(pubkey, { programId: TOKEN_PROGRAM_ID }),
-    connection.getParsedTokenAccountsByOwner(pubkey, { programId: TOKEN_2022_PROGRAM_ID }).catch(() => ({ value: [] })),
+    connection.getParsedTokenAccountsByOwner(pubkey, { programId: TOKEN_2022_PROGRAM_ID }),
   ]);
+
+  if (lamportsRes.status === "rejected") throw lamportsRes.reason;
+  if (splRes.status === "rejected") throw splRes.reason;
+  const lamports = lamportsRes.value;
+  const sigs = sigsRes.status === "fulfilled" ? sigsRes.value : [];
+  const spl = splRes.value;
+  const t22 = t22Res.status === "fulfilled" ? t22Res.value : { value: [] };
+  const token2022Partial = t22Res.status === "rejected";
 
   const byMint = new Map<string, { mint: string; amount: number; decimals: number }>();
   for (const acc of [...spl.value, ...t22.value]) {
@@ -148,6 +189,7 @@ export async function inspectSolanaAddress(address: string): Promise<MintAudit |
     recentTxCount: sigs.length,
     lastTxTime: lastBlock ? new Date(Number(lastBlock) * 1000).toISOString() : null,
     splTokenCount: byMint.size,
+    token2022Partial,
     topAccounts: topAccounts.slice(0, 60),
   };
 }

@@ -275,6 +275,22 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
     }
   }
 
+  function handleExportJson() {
+    const payload = {
+      kind: m.kind,
+      title: m.title,
+      verdict: m.verdict ?? null,
+      ledger: m.ledger.map(({ id, label, display, endpoint, fetchedAt }) => ({ id, label, display, endpoint, fetchedAt })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `tailnotes-audit-${m.id.slice(0, 8)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <article onMouseEnter={onFocus} className={"rounded-2xl border bg-card shadow-[0_1px_0_rgba(27,26,20,.04),0_18px_40px_-24px_rgba(27,26,20,.25)] transition " + (active ? "border-ink/25" : "border-rule")}>
       <header className="flex flex-wrap items-start justify-between gap-4 border-b border-rule px-6 pb-4 pt-5 sm:px-8">
@@ -353,37 +369,45 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
             >
               {anchoring ? "Confirming on Devnet..." : "Anchor Audit (Devnet)"}
             </button>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => setShowVerifyInput((v) => !v)}
+          className="rounded-full border border-rule bg-card px-2.5 py-0.5 text-[10px] text-ink-2 hover:text-ink cursor-pointer"
+        >
+          Verify sig
+        </button>
+        <button
+          type="button"
+          onClick={handleExportJson}
+          title="Download canonical ledger & verdict JSON for offline SHA-256 verification"
+          className="rounded-full border border-rule bg-card px-2.5 py-0.5 text-[10px] text-ink-2 hover:text-ink cursor-pointer"
+        >
+          Export JSON
+        </button>
+        {showVerifyInput && (
+          <span className="inline-flex items-center gap-1">
+            <input
+              type="text"
+              value={customSig}
+              onChange={(e) => setCustomSig(e.target.value)}
+              placeholder="Paste Devnet tx sig..."
+              className="w-40 rounded border border-rule bg-paper px-2 py-0.5 text-[10px] text-ink outline-none focus:border-ember"
+            />
             <button
               type="button"
-              onClick={() => setShowVerifyInput((v) => !v)}
-              className="rounded-full border border-rule bg-card px-2.5 py-0.5 text-[10px] text-ink-2 hover:text-ink cursor-pointer"
+              onClick={() => handleVerifyAnchor(customSig)}
+              className="rounded bg-ink px-2 py-0.5 text-[10px] text-paper cursor-pointer"
             >
-              Verify sig
+              Check
             </button>
-            {showVerifyInput && (
-              <span className="inline-flex items-center gap-1">
-                <input
-                  type="text"
-                  value={customSig}
-                  onChange={(e) => setCustomSig(e.target.value)}
-                  placeholder="Paste Devnet tx sig..."
-                  className="w-40 rounded border border-rule bg-paper px-2 py-0.5 text-[10px] text-ink outline-none focus:border-ember"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleVerifyAnchor(customSig)}
-                  className="rounded bg-ink px-2 py-0.5 text-[10px] text-paper cursor-pointer"
-                >
-                  Check
-                </button>
-                {verifyState !== "idle" && (
-                  <span className={verifyState === "match" ? "text-moss" : "text-brick"}>
-                    {verifyState}
-                  </span>
-                )}
+            {verifyState !== "idle" && (
+              <span className={verifyState === "match" ? "text-moss" : "text-brick"}>
+                {verifyState}
               </span>
             )}
-          </div>
+          </span>
         )}
         {anchorErr && <span className="text-brick">{anchorErr}</span>}
         <span className="ml-auto">Powered by CoinGecko API · Solana RPC · not financial advice</span>
