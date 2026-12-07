@@ -18,7 +18,7 @@ export async function GET(req: Request) {
       const { solPriceUsd, prices, symbols } = await getWalletTokenPrices(mints);
       let totalUsd = solPriceUsd ? data.solBalance * solPriceUsd : 0;
       data.solPriceUsd = solPriceUsd;
-      data.topAccounts = data.topAccounts
+      const enriched = data.topAccounts
         .map((acc) => {
           const p = prices[acc.mint] ?? prices[acc.mint.toLowerCase()] ?? null;
           const val = p !== null ? acc.amount * p : null;
@@ -31,6 +31,9 @@ export async function GET(req: Request) {
           };
         })
         .sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1) || b.amount - a.amount);
+      const priced = enriched.filter((a) => a.valueUsd !== null && a.valueUsd >= 0.01);
+      const unpriced = enriched.filter((a) => a.valueUsd === null).slice(0, 4);
+      data.topAccounts = [...priced.slice(0, 12), ...unpriced];
       data.totalUsd = totalUsd;
     }
 

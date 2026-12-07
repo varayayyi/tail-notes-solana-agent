@@ -25,7 +25,7 @@ export function Tape({ coins, source, onPick, loading }: { coins: Coin[]; source
         <div className="font-mono text-[10.5px] uppercase tracking-[0.16em] text-ink-2">The tape ({coins.length})</div>
         {source && <SourceBadge s={source} />}
       </div>
-      <div className="px-4 pb-2 font-serif text-[12px] italic leading-snug text-ink-3">Live Solana tokens by market cap. Click any to open a memo.</div>
+      <div className="px-4 pb-2 font-serif text-[12px] italic leading-snug text-ink-3">Solana long-tail tokens (rank #120–#3000). Click any to open a memo.</div>
       <div className="px-3 pb-2">
         <input
           type="text"

@@ -173,8 +173,10 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
   const live = m.sources.length > 0 && m.sources.every((s) => s === "live");
   const [anchoring, setAnchoring] = useState(false);
   const [txSig, setTxSig] = useState<string | null>(null);
+  const [customSig, setCustomSig] = useState("");
+  const [showVerifyInput, setShowVerifyInput] = useState(false);
   const [anchorErr, setAnchorErr] = useState<string | null>(null);
-  const [verifyState, setVerifyState] = useState<"idle" | "checking" | "match" | "mismatch">("idle");
+  const [verifyState, setVerifyState] = useState<"idle" | "checking" | "pending" | "not_found" | "error" | "match" | "mismatch">("idle");
 
   async function computeCanonicalHash() {
     const canonical = JSON.stringify({
@@ -196,17 +198,32 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
       .join("");
   }
 
-  async function handleVerifyAnchor() {
-    if (!txSig) return;
+  async function handleVerifyAnchor(sigOverride?: string) {
+    const targetSig = (sigOverride ?? txSig ?? "").trim();
+    if (!targetSig) return;
     setVerifyState("checking");
     try {
       const expected = await computeCanonicalHash();
       const conn = new Connection("https://api.devnet.solana.com", "confirmed");
-      const tx = await conn.getTransaction(txSig, { maxSupportedTransactionVersion: 0 });
-      const logs = (tx?.meta?.logMessages ?? []).join("\n");
+      const statusRes = await conn.getSignatureStatuses([targetSig]);
+      const st = statusRes.value[0];
+      if (!st) {
+        setVerifyState("not_found");
+        return;
+      }
+      if (st.confirmationStatus !== "confirmed" && st.confirmationStatus !== "finalized") {
+        setVerifyState("pending");
+        return;
+      }
+      const tx = await conn.getTransaction(targetSig, { maxSupportedTransactionVersion: 0 });
+      if (!tx) {
+        setVerifyState("not_found");
+        return;
+      }
+      const logs = (tx.meta?.logMessages ?? []).join("\n");
       setVerifyState(logs.includes(expected) ? "match" : "mismatch");
     } catch {
-      setVerifyState("mismatch");
+      setVerifyState("error");
     }
   }
 
@@ -240,7 +257,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
         data: Buffer.from(memoText, "utf-8"),
       });
 
-      const { blockhash } = await conn.getLatestBlockhash("confirmed");
+      const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
       const messageV0 = new TransactionMessage({
         payerKey: payer,
         recentBlockhash: blockhash,
@@ -248,6 +265,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
       }).compileToV0Message();
       const tx = new VersionedTransaction(messageV0);
       const { signature } = await sol.signAndSendTransaction(tx);
+      await conn.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
       setTxSig(signature);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Transaction cancelled or insufficient Devnet SOL.";
@@ -294,7 +312,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
         {m.sources.length > 0 && <span className="flex items-center gap-1.5">{live ? <SourceBadge s="live" /> : <SourceBadge s="sample" />}</span>}
         <span>{m.ledger.length} figures · all traced</span>
         {txSig ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <a
               href={`https://explorer.solana.com/tx/${txSig}?cluster=devnet`}
               target="_blank"
@@ -305,7 +323,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
             </a>
             <button
               type="button"
-              onClick={handleVerifyAnchor}
+              onClick={() => handleVerifyAnchor()}
               disabled={verifyState === "checking"}
               className="rounded-full border border-ink/20 bg-paper px-2.5 py-0.5 text-[10px] text-ink hover:border-ember cursor-pointer"
             >
@@ -315,19 +333,57 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
                 ? "Verified ✓"
                 : verifyState === "mismatch"
                 ? "Mismatch ✗"
+                : verifyState === "pending"
+                ? "Pending confirmation..."
+                : verifyState === "not_found"
+                ? "Tx not found"
+                : verifyState === "error"
+                ? "RPC error — retry"
                 : "Verify Anchor"}
             </button>
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={handleAnchorDevnet}
-            disabled={anchoring}
-            title="Write SHA-256 audit hash to Solana Devnet via Memo Program"
-            className="rounded-full border border-ink/20 bg-paper px-2.5 py-0.5 text-[10px] text-ink hover:border-ember hover:text-ember disabled:opacity-50 cursor-pointer transition-colors"
-          >
-            {anchoring ? "Anchoring..." : "Anchor Audit (Devnet)"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleAnchorDevnet}
+              disabled={anchoring}
+              title="Write canonical SHA-256 of Evidence Ledger to Solana Devnet"
+              className="rounded-full border border-ink/20 bg-paper px-2.5 py-0.5 text-[10px] text-ink hover:border-ember hover:text-ember disabled:opacity-50 cursor-pointer transition-colors"
+            >
+              {anchoring ? "Confirming on Devnet..." : "Anchor Audit (Devnet)"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowVerifyInput((v) => !v)}
+              className="rounded-full border border-rule bg-card px-2.5 py-0.5 text-[10px] text-ink-2 hover:text-ink cursor-pointer"
+            >
+              Verify sig
+            </button>
+            {showVerifyInput && (
+              <span className="inline-flex items-center gap-1">
+                <input
+                  type="text"
+                  value={customSig}
+                  onChange={(e) => setCustomSig(e.target.value)}
+                  placeholder="Paste Devnet tx sig..."
+                  className="w-40 rounded border border-rule bg-paper px-2 py-0.5 text-[10px] text-ink outline-none focus:border-ember"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleVerifyAnchor(customSig)}
+                  className="rounded bg-ink px-2 py-0.5 text-[10px] text-paper cursor-pointer"
+                >
+                  Check
+                </button>
+                {verifyState !== "idle" && (
+                  <span className={verifyState === "match" ? "text-moss" : "text-brick"}>
+                    {verifyState}
+                  </span>
+                )}
+              </span>
+            )}
+          </div>
         )}
         {anchorErr && <span className="text-brick">{anchorErr}</span>}
         <span className="ml-auto">Powered by CoinGecko API · Solana RPC · not financial advice</span>

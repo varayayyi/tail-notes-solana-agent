@@ -119,7 +119,9 @@ export async function inspectSolanaAddress(address: string): Promise<MintAudit |
     else byMint.set(mint, { mint, amount, decimals });
   }
 
-  const topAccounts = Array.from(byMint.values()).sort((a, b) => b.amount - a.amount);
+  const topAccounts = Array.from(byMint.values())
+    .filter((a) => !(a.decimals === 0 && a.amount <= 1)) // exclude 1-unit NFTs from fungible list
+    .sort((a, b) => b.amount - a.amount);
   const lastBlock = sigs[0]?.blockTime;
 
   return {
@@ -128,7 +130,7 @@ export async function inspectSolanaAddress(address: string): Promise<MintAudit |
     solBalance: Number(lamports) / LAMPORTS_PER_SOL,
     recentTxCount: sigs.length,
     lastTxTime: lastBlock ? new Date(Number(lastBlock) * 1000).toISOString() : null,
-    splTokenCount: topAccounts.length,
-    topAccounts: topAccounts.slice(0, 15),
+    splTokenCount: byMint.size,
+    topAccounts: topAccounts.slice(0, 60),
   };
 }

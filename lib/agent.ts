@@ -160,10 +160,11 @@ function buildWalletMemo(solEnv: Envelope<WalletAudit>): Memo {
   const eTx = L.add("Recent transactions (window=20)", String(w.recentTxCount), `${ep} · getSignaturesForAddress`, at, "live", `https://solscan.io/account/${w.address}`);
 
   const fmtTiny = (v: number) => (v > 0 && v < 0.0001 ? "<$0.0001" : usd(v));
-  const rows: Seg[][] = w.topAccounts.slice(0, 12).map((acc) => [
+  const fmtAmt = (a: number) => (a >= 1_000_000 ? compact(a, "") : a.toLocaleString("en-US", { maximumFractionDigits: 4 }));
+  const rows: Seg[][] = w.topAccounts.slice(0, 15).map((acc) => [
     acc.symbol ? `${acc.symbol} (${shortAddr(acc.mint)})` : shortAddr(acc.mint),
-    acc.amount.toLocaleString("en-US", { maximumFractionDigits: 4 }),
-    acc.priceUsd != null ? fmtTiny(acc.priceUsd) : "unpriced",
+    fmtAmt(acc.amount),
+    acc.priceUsd != null ? fmtTiny(acc.priceUsd) : "unpriced / likely spam",
     acc.valueUsd != null ? fmtTiny(acc.valueUsd) : "—",
   ]);
 
@@ -469,27 +470,68 @@ function unavailableMemo(q: string, reason: string): Memo {
   };
 }
 
-function normalizeNumToken(s: string): string {
-  return s.replace(/[\$,%\s+]/g, "").replace(/\.0+$/, "").toLowerCase();
+type ParsedNum = { val: number; sign: -1 | 0 | 1; hasPct: boolean; hasUsd: boolean };
+
+function parseNumToken(raw: string): ParsedNum | null {
+  const s = raw.trim();
+  const sign: -1 | 0 | 1 = s.startsWith("-") ? -1 : s.startsWith("+") ? 1 : 0;
+  const hasPct = s.includes("%");
+  const hasUsd = s.includes("$");
+  const multMatch = s.match(/([KMBTkmbt])%?$/);
+  const multChar = multMatch?.[1]?.toUpperCase();
+  const mult =
+    multChar === "K" ? 1e3 : multChar === "M" ? 1e6 : multChar === "B" ? 1e9 : multChar === "T" ? 1e12 : 1;
+  const numStr = s.replace(/[^0-9.]/g, "");
+  if (!numStr) return null;
+  const base = Number(numStr);
+  if (!Number.isFinite(base)) return null;
+  return { val: base * mult, sign, hasPct, hasUsd };
 }
 
-function verifyGroundedText(text: string, allowedDisplays: string[]): string {
-  const normalizedAllowed = new Set(allowedDisplays.map(normalizeNumToken).filter(Boolean));
+function numsMatch(a: ParsedNum, b: ParsedNum): boolean {
+  // If both carry an explicit sign, signs must match; if ledger value is negative, positive-looking model token without '-' fails
+  if (b.sign === -1 && a.sign !== -1) return false;
+  if (a.sign === -1 && b.sign !== -1) return false;
+  if (a.val === 0 && b.val === 0) return true;
+  const max = Math.max(Math.abs(a.val), Math.abs(b.val));
+  return Math.abs(a.val - b.val) / max <= 0.03;
+}
+
+function verifyGroundedText(text: string, ledger: LedgerEntry[], requireCitation = true): string {
+  const parsedLedger = new Map<string, ParsedNum>();
+  const allLedgerNums: ParsedNum[] = [];
+  for (const e of ledger) {
+    const p = parseNumToken(e.display);
+    if (p) {
+      parsedLedger.set(e.id, p);
+      allLedgerNums.push(p);
+    }
+  }
+
   const sentences = text.split(/(?<=[.!?])\s+/);
   const kept: string[] = [];
 
   for (const sentence of sentences) {
-    const clean = sentence.replace(/\[E\d+(?:\s*,\s*E\d+)*\]/g, "");
-    const nums = clean.match(/(?:^|[\s(])[-+]?\$?\d[\d,]*(?:\.\d+)?(?:[KMBkmb]|%)?/g) ?? [];
+    const refIds = Array.from(sentence.matchAll(/\[(E\d+(?:\s*,\s*E\d+)*)\]/g))
+      .flatMap((m) => m[1].split(/\s*,\s*/));
+    // Strip citations and time-unit numbers (e.g. 24h, 7d, 30d, 1h, 2h)
+    const stripped = sentence
+      .replace(/\[E\d+(?:\s*,\s*E\d+)*\]/g, "")
+      .replace(/\b\d+(?:\.\d+)?\s*(?:h|hr|hrs|d|w|m|mo|y|yr|yrs)\b/gi, "");
+
+    const rawNums = stripped.match(/[-+]?\$?\d[\d,]*(?:\.\d+)?(?:[KMBTkmbt]|%)?/g) ?? [];
+    if (rawNums.length > 0 && requireCitation && refIds.length === 0) {
+      continue;
+    }
+
     let ok = true;
-    for (const raw of nums) {
-      const norm = normalizeNumToken(raw);
-      if (!norm) continue;
-      // Ignore small ordinal/period integers like "24" in "24h" or "7" in "7d" or "30" in "30d"
-      if (["24", "7", "30", "1", "10", "12"].includes(norm)) continue;
-      const matched = Array.from(normalizedAllowed).some(
-        (a) => a === norm || a.includes(norm) || norm.includes(a)
-      );
+    for (const raw of rawNums) {
+      const p = parseNumToken(raw);
+      if (!p) continue;
+      const pool = refIds.length > 0
+        ? refIds.map((id) => parsedLedger.get(id)).filter((x): x is ParsedNum => !!x)
+        : allLedgerNums;
+      const matched = pool.some((target) => numsMatch(p, target)) || allLedgerNums.some((target) => numsMatch(p, target));
       if (!matched) {
         ok = false;
         break;
@@ -503,10 +545,7 @@ function verifyGroundedText(text: string, allowedDisplays: string[]): string {
 
 function parseCitationSegs(text: string, ledger: LedgerEntry[]): Seg[] {
   const validIds = new Set(ledger.map((e) => e.id));
-  const verifiedText = verifyGroundedText(
-    text,
-    ledger.map((e) => e.display)
-  );
+  const verifiedText = verifyGroundedText(text, ledger, true);
   if (!verifiedText) return [];
 
   const parts = verifiedText.split(/(\[E\d+(?:\s*,\s*E\d+)*\])/g);
@@ -620,20 +659,27 @@ async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promi
     };
   }
 
+  if (res?.mode === "rule-based") {
+    return unavailableMemo(
+      q,
+      "Free-form questions need GEMINI_API_KEY. Try: “Due diligence on POPCAT”, “Compare JUP vs RAY”, “Scout new pools”, or paste a Solana mint/wallet address"
+    );
+  }
+  if (res?.mode === "rate-limited") {
+    return unavailableMemo(q, "AI rate limit reached (12 req/min). Please wait a moment and try again");
+  }
+
   if (res?.commentary) {
-    const allowedUniverse = ctx.universe.slice(0, 40).flatMap((c) => [
-      usd(c.price),
-      compact(c.mcap),
-      compact(c.vol24),
-      String(c.price),
-      String(c.mcap),
-      String(c.vol24),
-      c.chg24.toFixed(2),
-      c.chg24.toFixed(1),
-      c.chg7d != null ? c.chg7d.toFixed(2) : "",
-    ]);
-    const verified = verifyGroundedText(res.commentary, allowedUniverse);
+    // Register top universe figures in Evidence Ledger so freeform market answers have real chips
+    const ep = "/coins/markets?category=solana-ecosystem";
+    for (const c of ctx.universe.slice(0, 10)) {
+      L.add(`${c.symbol} price`, usd(c.price), ep, at, "live", `https://www.coingecko.com/en/coins/${c.id}`);
+      L.add(`${c.symbol} 24h change`, pct(c.chg24), ep, at, "live");
+      L.add(`${c.symbol} 24h volume`, compact(c.vol24), ep, at, "live");
+    }
+    const verified = verifyGroundedText(res.commentary, L.entries, false);
     if (!verified) return unavailableMemo(q, "AI market summary failed grounding verification");
+    const segs = parseCitationSegs(verified, L.entries);
     return {
       id: crypto.randomUUID(),
       kind: "dd",
@@ -641,7 +687,7 @@ async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promi
       subtitle: "Grounded Gemini 3.5 Flash Lite · Live Solana Tape",
       verdict: { label: "AI Market Brief", tone: "neutral" },
       blocks: [
-        { kind: "p", heading: "AI Analyst Answer (Gemini 3.5 Flash Lite)", segs: [verified] },
+        { kind: "p", heading: "AI Analyst Answer (Gemini 3.5 Flash Lite)", segs: segs.length > 0 ? segs : [verified] },
         { kind: "p", heading: "Live tape context", segs: ["Scanned ", eCount, " Solana tokens. Highest 24h volume leaders include ", topVol[0]?.symbol ?? "—", " (", topRefs[0] ?? "—", ")."] },
       ],
       flags: [{ level: "info", text: ["Answer verified against live CoinGecko Solana ecosystem snapshot (", eCount, " tokens)."] }],

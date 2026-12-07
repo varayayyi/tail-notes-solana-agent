@@ -100,7 +100,7 @@ export default function Home() {
         <div className="ml-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={() => ask("Audit wallet 5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9")}
+            onClick={() => ask("Audit wallet JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4")}
             className="hidden rounded-full border border-rule bg-paper px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ink-2 hover:border-ink hover:text-ink transition-colors cursor-pointer md:inline"
           >
             Try sample wallet

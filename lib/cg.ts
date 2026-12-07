@@ -37,7 +37,7 @@ export async function cg<T>(path: string, ttl = 60_000): Promise<T> {
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const STABLE = /^(usdt|usdc|usds|pyusd|usde|fdusd|dai|usdy|usd1|usdg|susd|eusd|usdb|usdd|tusd|usdp|usdx|ausd|syrupusdc)/i;
 const JUNK_SYM = /(usd|eur|gbp|btc|eth|gold|xaut|paxg|buidl|ustb|jaaa|ousg|prime|jlp|sofid|jupsol|msol|jitosol|bsol|lst)/i;
-const JUNK_EXACT = /^(usx|cash|nvdax|tslax|aaplx|googlx|metax|crclx|coinx|mstrx|spyx|qqqx|hoodx|ohm|strk|inj|cake|sui|apt|sei|tia|arb|op|matic|pol|avax|near|atom|dot|ada|xrp|ltc|bch|trx|ton|shib|pepe|floki)$/i;
+const JUNK_EXACT = /^(sol|link|aave|ena|render|trump|wlfi|usx|cash|nvdax|tslax|aaplx|googlx|metax|crclx|coinx|mstrx|spyx|qqqx|hoodx|ohm|strk|inj|cake|sui|apt|sei|tia|arb|op|matic|pol|avax|near|atom|dot|ada|xrp|ltc|bch|trx|ton|shib|pepe|floki|usyc)$/i;
 const JUNK_NAME = /(xstock|treasury|fund|tokenized|gold|stable|yield|liquid|vault|credit|bond|t-bill|money market|institutional|dollar|euro)/i;
 const WRAPPED = /(wrapped|bridged|staked|jito staked|marinade staked|binance staked|binance-peg|wormhole|portal)/i;
 
@@ -60,7 +60,7 @@ export async function getMarkets(): Promise<Envelope<Coin[]>> {
       `/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=250&page=1&sparkline=true&price_change_percentage=24h,7d`,
     );
     const coins = raw
-      .filter((m) => !STABLE.test(m.symbol) && !WRAPPED.test(m.name) && m.market_cap_rank != null && m.market_cap_rank <= 3000 && !JUNK_SYM.test(m.symbol) && !JUNK_EXACT.test(m.symbol) && !JUNK_NAME.test(m.name) && m.sparkline_in_7d?.price?.length)
+      .filter((m) => !STABLE.test(m.symbol) && !WRAPPED.test(m.name) && m.market_cap_rank != null && m.market_cap_rank >= 120 && m.market_cap_rank <= 3000 && !JUNK_SYM.test(m.symbol) && !JUNK_EXACT.test(m.symbol) && !JUNK_NAME.test(m.name) && m.sparkline_in_7d?.price?.length)
       .map(marketToCoin)
       .slice(0, 100);
     if (coins.length < 5) throw new Error("empty");
@@ -120,7 +120,9 @@ export async function getPools(kind: "new" | "trending" | "token", mint?: string
     const mapped = ((raw.data ?? []) as any[]).map(toPool);
     const pools = (
       kind === "new"
-        ? mapped.sort((a: Pool, b: Pool) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        ? mapped
+            .filter((p: Pool) => p.liquidity >= 500)
+            .sort((a: Pool, b: Pool) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
         : mapped.sort((a: Pool, b: Pool) => b.liquidity - a.liquidity)
     ).slice(0, 12);
     return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: pools };
@@ -153,19 +155,22 @@ export async function getWalletTokenPrices(mints: string[]): Promise<{
     solPriceUsd = solRes?.solana?.usd ?? null;
   } catch { /* ignore */ }
 
-  const unique = Array.from(new Set(mints)).slice(0, 30);
+  const unique = Array.from(new Set(mints)).slice(0, 60);
   if (unique.length > 0) {
-    try {
-      const tp = await cg<Record<string, { usd?: number }>>(
-        `/simple/token_price/solana?contract_addresses=${encodeURIComponent(unique.join(","))}&vs_currencies=usd`,
-        45_000
-      );
-      for (const [k, v] of Object.entries(tp ?? {})) {
-        if (typeof v?.usd === "number") prices[k] = v.usd;
-      }
-    } catch { /* ignore */ }
+    for (let i = 0; i < unique.length; i += 30) {
+      const chunk = unique.slice(i, i + 30);
+      try {
+        const tp = await cg<Record<string, { usd?: number }>>(
+          `/simple/token_price/solana?contract_addresses=${encodeURIComponent(chunk.join(","))}&vs_currencies=usd`,
+          45_000
+        );
+        for (const [k, v] of Object.entries(tp ?? {})) {
+          if (typeof v?.usd === "number") prices[k] = v.usd;
+        }
+      } catch { /* ignore */ }
+    }
 
-    const pricedMints = Object.keys(prices).slice(0, 5);
+    const pricedMints = Object.keys(prices).slice(0, 10);
     await Promise.all(
       pricedMints.map(async (mint) => {
         try {
