@@ -1,8 +1,24 @@
 import { getPools } from "@/lib/cg";
+
 export const dynamic = "force-dynamic";
+
+const ALLOWED_KINDS = new Set(["new", "trending", "token"]);
+const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
 export async function GET(req: Request) {
   const u = new URL(req.url);
-  const kind = (u.searchParams.get("kind") ?? "new") as "new" | "trending" | "token";
-  const mint = u.searchParams.get("mint") ?? undefined;
+  const rawKind = u.searchParams.get("kind") ?? "new";
+  if (!ALLOWED_KINDS.has(rawKind)) {
+    return Response.json({ error: "Invalid pool kind" }, { status: 400 });
+  }
+  const kind = rawKind as "new" | "trending" | "token";
+  const mint = u.searchParams.get("mint")?.trim();
+
+  if (kind === "token") {
+    if (!mint || !BASE58_RE.test(mint)) {
+      return Response.json({ error: "Invalid Solana token mint" }, { status: 400 });
+    }
+  }
+
   return Response.json(await getPools(kind, mint));
 }

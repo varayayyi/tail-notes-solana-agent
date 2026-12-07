@@ -2,8 +2,9 @@ import type { Block, Coin, CoinDetail, DataSource, Envelope, Flag, LedgerEntry, 
 import type { MintAudit, WalletAudit } from "./solana";
 import { compact, pct, shortAddr, usd } from "./format";
 
-/** Deterministic, rule-based DEMO agent. It does not call an LLM: it fetches live CoinGecko data and
- *  writes a memo in which every figure is registered in an evidence ledger (endpoint + timestamp). */
+/** Grounded Solana & CoinGecko AI research agent. Fetches live CoinGecko market/pool data,
+ *  Solana Mainnet-Beta RPC state, and Jupiter quotes, registering every figure in an Evidence Ledger
+ *  before synthesizing a citation-checked summary via Gemini 3.5 Flash Lite. */
 
 type Ctx = { universe: Coin[]; onStep: (s: Step) => void };
 
@@ -80,6 +81,70 @@ async function fetchSolanaAudit(ctx: Ctx, address: string, label: string): Promi
     const { json } = await getJSON<Envelope<MintAudit | WalletAudit>>(`/api/solana?address=${encodeURIComponent(address)}`);
     return { v: json, ok: !!json, detail: json?.data?.kind === "mint" ? "mint security" : json?.data?.kind === "wallet" ? "wallet on-chain" : "rpc unavailable" };
   });
+}
+
+function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]> | null, jupEnv: Envelope<JupQuote> | null): Memo {
+  const L = new Ledger();
+  const m = solMintEnv.data;
+  const at = solMintEnv.fetchedAt;
+  const ep = solMintEnv.endpoint;
+
+  const eSupply = L.add("On-chain total supply", m.supply.toLocaleString("en-US", { maximumFractionDigits: 2 }), `${ep} · supply`, at, "live", `https://solscan.io/token/${m.mint}`);
+  const mintAuth = L.add("Mint authority", m.mintAuthority ? "ACTIVE" : "RENOUNCED", `${ep} · mintAuthority`, at, "live", `https://solscan.io/token/${m.mint}`);
+  const freezeAuth = L.add("Freeze authority", m.freezeAuthority ? "ACTIVE" : "DISABLED", `${ep} · freezeAuthority`, at, "live", `https://solscan.io/token/${m.mint}`);
+  const top10 = m.top10HolderPct !== null ? L.add("Top-10 holder share", `${m.top10HolderPct.toFixed(1)}%`, `${ep} · getTokenLargestAccounts`, at, "live", `https://solscan.io/token/${m.mint}`) : null;
+
+  const flags: Flag[] = [];
+  let score = 70;
+  if (m.mintAuthority) { flags.push({ level: "high", text: ["On-chain mint authority is ", mintAuth, " — supply can be inflated."] }); score -= 22; }
+  else flags.push({ level: "low", text: ["On-chain mint authority is ", mintAuth, " (fixed supply)."] });
+
+  if (m.freezeAuthority) { flags.push({ level: "med", text: ["On-chain freeze authority is ", freezeAuth, "."] }); score -= 12; }
+  if (top10 && m.top10HolderPct && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply."] }); score -= 10; }
+
+  const blocks: Block[] = [
+    {
+      kind: "p",
+      heading: "Solana on-chain mint security",
+      segs: [
+        `Direct Solana RPC audit for mint ${shortAddr(m.mint)}: total supply is `, eSupply,
+        ` (${m.decimals} decimals). Mint authority is `, mintAuth,
+        ", freeze authority is ", freezeAuth,
+        ...(top10 ? [", and top-10 accounts hold ", top10, " of supply."] : ["."]),
+      ],
+    },
+  ];
+
+  if (pe && pe.data.length > 0) {
+    const top = pe.data[0];
+    const pLiq = L.add("Deepest Solana pool liquidity", compact(top.liquidity), pe.endpoint, pe.fetchedAt, pe.source, `https://www.geckoterminal.com/solana/pools/${top.address}`);
+    const pVol = L.add("Deepest pool 24h volume", compact(top.vol24), pe.endpoint, pe.fetchedAt, pe.source);
+    blocks.push({ kind: "p", heading: "On-chain DEX pools", segs: [`Found ${pe.data.length} Solana DEX pool(s). Deepest is ${top.name} on ${top.dex} with `, pLiq, " liquidity and ", pVol, " 24h volume."] });
+    if (top.liquidity < 25_000) { flags.push({ level: "high", text: ["Thin pool liquidity (", pLiq, ") — high slippage risk."] }); score -= 15; }
+  } else {
+    flags.push({ level: "info", text: ["No active Solana DEX pools returned by CoinGecko onchain API for this mint."] });
+    score -= 5;
+  }
+
+  if (jupEnv?.data) {
+    const j = jupEnv.data;
+    const eOut = L.add("1 SOL swap quote", `${j.outUi.toLocaleString("en-US", { maximumFractionDigits: 2 })} tokens`, jupEnv.endpoint, jupEnv.fetchedAt, "live", `https://jup.ag/swap/SOL-${m.mint}`);
+    const eImp = L.add("1 SOL price impact", `${j.priceImpactPct.toFixed(3)}%`, `${jupEnv.endpoint} · priceImpactPct`, jupEnv.fetchedAt, "live");
+    blocks.push({ kind: "p", heading: "Jupiter live swap quote", segs: [`Swapping 1 SOL via ${j.route} quotes `, eOut, " with ", eImp, " price impact."] });
+  }
+
+  return {
+    id: crypto.randomUUID(),
+    kind: "dd",
+    title: `SPL Mint ${shortAddr(m.mint)} — on-chain audit`,
+    subtitle: `Solana Mainnet-Beta · ${m.decimals} decimals`,
+    verdict: verdictFrom(Math.max(8, Math.min(95, score))),
+    blocks,
+    flags,
+    ledger: L.entries,
+    charts: {},
+    sources: ["live"],
+  };
 }
 
 function buildWalletMemo(solEnv: Envelope<WalletAudit>): Memo {
@@ -389,6 +454,21 @@ function unknownMemo(q: string): Memo {
   };
 }
 
+function parseCitationSegs(text: string, ledger: LedgerEntry[]): Seg[] {
+  const validIds = new Set(ledger.map((e) => e.id));
+  const parts = text.split(/(\[E\d+\])/g);
+  const segs: Seg[] = [];
+  for (const part of parts) {
+    const m = part.match(/^\[(E\d+)\]$/);
+    if (m) {
+      if (validIds.has(m[1])) segs.push({ ref: m[1] });
+    } else if (part) {
+      segs.push(part);
+    }
+  }
+  return segs.length > 0 ? segs : [text];
+}
+
 async function maybeAppendGemini(ctx: Ctx, memo: Memo, question: string): Promise<Memo> {
   const res = await tick(ctx, "llm-synth", "Synthesizing grounded AI analyst note", "/api/llm", async () => {
     try {
@@ -404,10 +484,10 @@ async function maybeAppendGemini(ctx: Ctx, memo: Memo, question: string): Promis
     }
   });
   if (res?.commentary) {
-    memo.blocks.unshift({
+    memo.blocks.push({
       kind: "p",
       heading: "AI Analyst Synthesis (Gemini 3.5 Flash Lite)",
-      segs: [res.commentary],
+      segs: parseCitationSegs(res.commentary, memo.ledger),
     });
   }
   return memo;
@@ -531,9 +611,31 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
   if (addrMatch) {
     const addr = addrMatch[0];
     const solEnv = await fetchSolanaAudit(ctx, addr, `Inspecting Solana address ${shortAddr(addr)}`);
-    if (solEnv?.data?.kind === "wallet") {
+    if (!solEnv) {
+      return {
+        id: crypto.randomUUID(),
+        kind: "dd",
+        title: `Solana RPC unavailable for ${shortAddr(addr)}`,
+        subtitle: "Mainnet-Beta RPC failed to respond",
+        verdict: { label: "RPC unavailable", tone: "bad" },
+        blocks: [{ kind: "p", heading: "Error", segs: [`Could not fetch on-chain state for ${shortAddr(addr)} from Solana RPC. Please try again.`] }],
+        flags: [{ level: "high", text: ["Solana RPC request failed — no unverified on-chain data was fabricated."] }],
+        ledger: [],
+        charts: {},
+        sources: [],
+      };
+    }
+    if (solEnv.data.kind === "wallet") {
       const memo = buildWalletMemo(solEnv as Envelope<WalletAudit>);
       return maybeAppendGemini(ctx, memo, q);
+    }
+    if (solEnv.data.kind === "mint") {
+      const mintEnv = solEnv as Envelope<MintAudit>;
+      const [pe, jupEnv] = await Promise.all([
+        fetchTokenPools(ctx, addr, shortAddr(addr)),
+        fetchJupiterQuote(ctx, addr, mintEnv.data.decimals, shortAddr(addr)),
+      ]);
+      return maybeAppendGemini(ctx, buildMintOnlyMemo(mintEnv, pe, jupEnv), q);
     }
   }
 
@@ -542,8 +644,6 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
     : /\bvs\.?\b|compare|versus/.test(lower) ? "compare"
     : /why|moved?\b|pump|dump|drop|rall|crash|surge|jump|spik/.test(lower) ? "move" : "dd";
 
-  await tick(ctx, "plan", `Reading the question → ${kind === "dd" ? "due-diligence memo" : kind === "move" ? "move attribution" : kind === "compare" ? "head-to-head comparison" : isTrendingPool ? "trending pool screen" : "pool screen"}`, undefined, async () => ({ v: null }));
-
   if (kind === "scout") {
     const poolKind = isTrendingPool ? "trending" : "new";
     const pe = await tick(ctx, "pools", isTrendingPool ? "Fetching trending Solana pools" : "Fetching newest Solana pools", `/onchain/networks/solana/${poolKind}_pools`, async () => {
@@ -551,7 +651,6 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
       return { v: json, ok: !!json, detail: json?.source === "sample" ? "sample fallback" : undefined };
     });
     if (!pe) return unknownMemo(q);
-    await tick(ctx, "rules", "Running six risk rules on every pool", undefined, async () => ({ v: null }));
     return maybeAppendGemini(ctx, buildScout(pe, isTrendingPool), q);
   }
 
@@ -561,7 +660,6 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
   if (kind === "compare" && coins.length >= 2) {
     const [a, b] = await Promise.all([fetchDetail(ctx, coins[0]), fetchDetail(ctx, coins[1])]);
     if (!a || !b) return unknownMemo(q);
-    await tick(ctx, "derive", "Deriving turnover, dilution and volatility", undefined, async () => ({ v: null }));
     return maybeAppendGemini(ctx, buildCompare(a, b), q);
   }
 
@@ -574,11 +672,8 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
       : Promise.resolve(null),
   ]);
   if (kind === "move") {
-    ctx.onStep({ id: "insights", label: "CoinGecko AI Coin Insights — not available in the demo", status: "skip" });
-    await tick(ctx, "peers", "Comparing against Solana long-tail peers", "/coins/markets?category=solana-ecosystem", async () => ({ v: null }));
     return maybeAppendGemini(ctx, buildMove(env, pe, ctx.universe), q);
   }
-  await tick(ctx, "derive", "Deriving turnover, dilution & volatility; writing memo", undefined, async () => ({ v: null }));
   const mintAudit = solMintEnv?.data?.kind === "mint" ? (solMintEnv as Envelope<MintAudit>) : null;
   const jupEnv = env.data.mint && mintAudit ? await fetchJupiterQuote(ctx, env.data.mint, mintAudit.data.decimals, env.data.coin.symbol) : null;
   return maybeAppendGemini(ctx, buildDD(env, pe, mintAudit, jupEnv), q);

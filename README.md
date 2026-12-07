@@ -42,14 +42,19 @@ Tail Notes connects directly to **Solana Mainnet-Beta** via `@solana/web3.js` (`
 ## Quickstart & Local Setup
 
 ```bash
-git clone <your-repo-url>
-cd superteam-ui-grok
+git clone https://github.com/varayayyi/tail-notes-solana-agent.git
+cd tail-notes-solana-agent
 npm install
 cp .env.example .env.local   # optional: add COINGECKO_API_KEY and GEMINI_API_KEY (never commit .env.local)
 npm run dev                  # opens at http://localhost:3001
 ```
 
 Demo deep-link: `http://localhost:3001/?ask=Compare%20JUP%20vs%20RAY`
+
+---
+
+## Built Since December 1, 2026
+All core agent, CoinGecko, Solana RPC, Jupiter, and Devnet Memo features in this repository were built and committed starting December 2026 for the **Long Tail Hackathon on Solana**.
 
 ---
 

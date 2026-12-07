@@ -22,6 +22,10 @@ export async function cg<T>(path: string, ttl = 60_000): Promise<T> {
     }
     if (!res.ok) throw new Error(`CoinGecko ${res.status}`);
     const data = (await res.json()) as T;
+    if (cache.size >= 200) {
+      const oldest = cache.keys().next().value;
+      if (oldest) cache.delete(oldest);
+    }
     cache.set(path, { at: Date.now(), data });
     return data;
   } catch (e) {
@@ -116,7 +120,12 @@ export async function getPools(kind: "new" | "trending" | "token", mint?: string
   const endpoint = path.replace("?page=1", "").replace(mint ?? "§", ":mint");
   try {
     const raw = await cg<any>(path, 45_000);
-    const pools = ((raw.data ?? []) as any[]).map(toPool).sort((a: Pool, b: Pool) => b.liquidity - a.liquidity).slice(0, 12);
+    const mapped = ((raw.data ?? []) as any[]).map(toPool);
+    const pools = (
+      kind === "new"
+        ? mapped.sort((a: Pool, b: Pool) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        : mapped.sort((a: Pool, b: Pool) => b.liquidity - a.liquidity)
+    ).slice(0, 12);
     return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: pools };
   } catch {
     return { source: "sample", fetchedAt: new Date().toISOString(), endpoint, data: kind === "token" ? [] : SAMPLE_POOLS, note: "SAMPLE pools (CoinGecko onchain unavailable)." };

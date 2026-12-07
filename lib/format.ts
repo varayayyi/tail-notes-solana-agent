@@ -4,7 +4,9 @@ export function usd(n: number | null | undefined, max = 2): string {
   if (a >= 1) return "$" + n.toLocaleString("en-US", { maximumFractionDigits: max });
   if (a >= 0.01) return "$" + n.toFixed(4);
   if (a === 0) return "$0";
-  return "$" + n.toPrecision(3).replace(/e-(\d+)/, (_, e) => "e-" + e);
+  if (a < 0.000001) return n < 0 ? "-<$0.000001" : "<$0.000001";
+  const decimals = Math.min(8, Math.max(4, -Math.floor(Math.log10(a)) + 2));
+  return "$" + Number(n.toPrecision(3)).toFixed(decimals);
 }
 export function compact(n: number | null | undefined, prefix = "$"): string {
   if (n == null || !isFinite(n)) return "—";

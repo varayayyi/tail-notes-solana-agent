@@ -47,10 +47,27 @@ export default function Home() {
     setTurns((t) => [...t, { id, q, steps: [], memo: null, running: true }]);
     const onStep = (s: Step) =>
       setTurns((all) => all.map((t) => (t.id !== id ? t : { ...t, steps: t.steps.some((x) => x.id === s.id) ? t.steps.map((x) => (x.id === s.id ? s : x)) : [...t.steps, s] })));
-    const memo = await runAgent(q, { universe: coins, onStep });
-    setTurns((all) => all.map((t) => (t.id === id ? { ...t, memo, running: false } : t)));
-    setActiveId(memo.id);
-    setTab("ledger");
+    try {
+      const memo = await runAgent(q, { universe: coins, onStep });
+      setTurns((all) => all.map((t) => (t.id === id ? { ...t, memo, running: false } : t)));
+      setActiveId(memo.id);
+      setTab("ledger");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unexpected error while running agent.";
+      const errMemo: Memo = {
+        id: crypto.randomUUID(),
+        kind: "unknown",
+        title: "Research interrupted",
+        subtitle: "Agent error",
+        verdict: { label: "Error", tone: "bad" },
+        blocks: [{ kind: "p", heading: "Details", segs: [msg] }],
+        flags: [],
+        ledger: [],
+        charts: {},
+        sources: [],
+      };
+      setTurns((all) => all.map((t) => (t.id === id ? { ...t, memo: errMemo, running: false } : t)));
+    }
   }, [busy, coins]);
 
   useEffect(() => {
@@ -161,8 +178,8 @@ export default function Home() {
               <button disabled={busy || !input.trim()} className="rounded-xl bg-ink px-4 py-2 font-sans text-[13px] font-medium text-paper transition enabled:hover:bg-ember disabled:opacity-35">{busy ? "Working…" : "Research"}</button>
             </form>
             <div className="mx-auto mt-2 flex max-w-[760px] flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-ink-3">
-              <span>Data provided by <a className="text-ink-2 underline decoration-dotted hover:text-ember" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">CoinGecko API</a>{updated && <> · tape updated {new Date(updated).toLocaleTimeString("en-GB")}</>}</span>
-              <span>Demo UI · not financial advice</span>
+              <span>Powered by <a className="text-ink-2 underline decoration-dotted hover:text-ember" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">CoinGecko API</a>{updated && <> · tape updated {new Date(updated).toLocaleTimeString("en-GB")}</>}</span>
+              <span>Solana RPC + Grounded AI · not financial advice</span>
             </div>
           </div>
         </main>

@@ -197,14 +197,18 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
       const payer = new PublicKey(publicKey.toString());
       const conn = new Connection("https://api.devnet.solana.com", "confirmed");
 
-      const payloadText = `${m.title}|score=${m.verdict?.score ?? "na"}|figs=${m.ledger.length}`;
-      const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payloadText));
-      const shortHash = Array.from(new Uint8Array(hashBuf))
-        .slice(0, 8)
+      const canonical = JSON.stringify({
+        title: m.title,
+        kind: m.kind,
+        verdict: m.verdict,
+        ledger: m.ledger.map((e) => ({ id: e.id, label: e.label, display: e.display, endpoint: e.endpoint })),
+      });
+      const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+      const fullHash = Array.from(new Uint8Array(hashBuf))
         .map((b) => b.toString(16).padStart(2, "0"))
         .join("");
 
-      const memoText = `TailNotes|${m.kind}|score=${m.verdict?.score ?? "na"}|sha256=${shortHash}`;
+      const memoText = `TailNotes|${m.kind}|score=${m.verdict?.score ?? "na"}|sha256=${fullHash}`;
       const ix = new TransactionInstruction({
         keys: [{ pubkey: payer, isSigner: true, isWritable: false }],
         programId: MEMO_PROGRAM_ID,
@@ -285,7 +289,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
           </button>
         )}
         {anchorErr && <span className="text-brick">{anchorErr}</span>}
-        <span className="ml-auto">Grounded Solana RPC + CoinGecko Agent · not financial advice</span>
+        <span className="ml-auto">Powered by CoinGecko API · Solana RPC · not financial advice</span>
       </footer>
     </article>
   );

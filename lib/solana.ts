@@ -101,7 +101,7 @@ export async function inspectSolanaAddress(address: string): Promise<MintAudit |
   const [lamports, sigs, spl, t22] = await Promise.all([
     connection.getBalance(pubkey),
     connection.getSignaturesForAddress(pubkey, { limit: 20 }).catch(() => []),
-    connection.getParsedTokenAccountsByOwner(pubkey, { programId: TOKEN_PROGRAM_ID }).catch(() => ({ value: [] })),
+    connection.getParsedTokenAccountsByOwner(pubkey, { programId: TOKEN_PROGRAM_ID }),
     connection.getParsedTokenAccountsByOwner(pubkey, { programId: TOKEN_2022_PROGRAM_ID }).catch(() => ({ value: [] })),
   ]);
 
