@@ -23,14 +23,14 @@ class Ledger {
   }
 }
 
-async function getJSON<T>(url: string): Promise<{ json: T | null; ms: number }> {
+async function getJSON<T>(url: string): Promise<{ json: T | null; ms: number; status: number }> {
   const t = performance.now();
   try {
     const r = await fetch(url, { cache: "no-store" });
     const json = r.ok ? ((await r.json()) as T) : null;
-    return { json, ms: Math.round(performance.now() - t) };
+    return { json, ms: Math.round(performance.now() - t), status: r.status };
   } catch {
-    return { json: null, ms: Math.round(performance.now() - t) };
+    return { json: null, ms: Math.round(performance.now() - t), status: 0 };
   }
 }
 
@@ -116,6 +116,16 @@ function buildProgramMemo(solEnv: Envelope<ProgramAudit>): Memo {
   };
 }
 
+function applyToken2022Checks(m: MintAudit, flags: Flag[]): number {
+  if (m.tokenProgram !== "spl-token-2022" || m.extensions.length === 0) return 0;
+  const extList = m.extensions.join(", ");
+  const risky = m.extensions.some((e) =>
+    /transferFee|permanentDelegate|nonTransferable|mintClose|transferHook|defaultAccountState/i.test(e)
+  );
+  flags.push({ level: risky ? "high" : "info", text: [`Token-2022 extensions detected: ${extList}.`] });
+  return risky ? 12 : 0;
+}
+
 function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]> | null, jupEnv: Envelope<JupQuote> | null): Memo {
   const L = new Ledger();
   const m = solMintEnv.data;
@@ -133,12 +143,7 @@ function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]>
   else flags.push({ level: "low", text: ["On-chain mint authority is ", mintAuth, " (fixed supply)."] });
 
   if (m.freezeAuthority) { flags.push({ level: "med", text: ["On-chain freeze authority is ", freezeAuth, "."] }); score -= 12; }
-  if (m.tokenProgram === "spl-token-2022" && m.extensions.length > 0) {
-    const extList = m.extensions.join(", ");
-    const risky = m.extensions.some((e) => /transferFee|permanentDelegate|nonTransferable|mintClose/i.test(e));
-    flags.push({ level: risky ? "high" : "info", text: [`Token-2022 extensions detected: ${extList}.`] });
-    if (risky) score -= 12;
-  }
+  score -= applyToken2022Checks(m, flags);
   if (top10 && m.top10HolderPct && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply (excluding burn addresses)."] }); score -= 10; }
 
   const blocks: Block[] = [
@@ -382,15 +387,16 @@ function buildDD(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, solMint
     else flags.push({ level: "low", text: ["On-chain mint authority is ", mintAuth, " (fixed supply)."] });
 
     if (m.freezeAuthority) { flags.push({ level: "med", text: ["On-chain freeze authority is ", freezeAuth, "."] }); score -= 10; }
-    if (top10 && m.top10HolderPct && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply."] }); score -= 8; }
+    score -= applyToken2022Checks(m, flags);
+    if (top10 && m.top10HolderPct && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply (excluding burn addresses)."] }); score -= 8; }
 
     blocks.push({
       kind: "p",
       heading: "Solana on-chain security",
       segs: [
-        `Solana RPC check for ${shortAddr(m.mint)}: mint authority is `, mintAuth,
+        `Solana RPC check for ${m.tokenProgram} mint ${shortAddr(m.mint)}: mint authority is `, mintAuth,
         ", freeze authority is ", freezeAuth,
-        ...(top10 ? [", and top-10 accounts hold ", top10, " of supply."] : ["."]),
+        ...(top10 ? [", and top-10 non-burn accounts hold ", top10, " of supply."] : ["."]),
       ],
     });
   }
@@ -749,10 +755,13 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
     }
     if (solEnv.data.kind === "mint") {
       const mintEnv = solEnv as Envelope<MintAudit>;
+      let contractStatus = 0;
       const [contractEnv, pe, jupEnv] = await Promise.all([
         tick(ctx, "cg-contract-" + addr.slice(0, 8), "Checking CoinGecko Solana contract registry", `/coins/solana/contract/${shortAddr(addr)}`, async () => {
-          const { json } = await getJSON<Envelope<CoinDetail>>(`/api/coin/${encodeURIComponent(addr)}?by=contract`);
-          return { v: json, ok: !!json, detail: json ? json.data.coin.symbol : "unlisted — on-chain only" };
+          const { json, status } = await getJSON<Envelope<CoinDetail>>(`/api/coin/${encodeURIComponent(addr)}?by=contract`);
+          contractStatus = status;
+          const detail = json ? json.data.coin.symbol : status === 404 ? "unlisted — on-chain only" : "CoinGecko lookup failed — showing on-chain only";
+          return { v: json, ok: !!json, detail };
         }),
         fetchTokenPools(ctx, addr, shortAddr(addr)),
         fetchJupiterQuote(ctx, addr, mintEnv.data.decimals, shortAddr(addr)),
@@ -760,7 +769,11 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
       if (contractEnv) {
         return maybeAppendGemini(ctx, buildDD(contractEnv, pe, mintEnv, jupEnv), q);
       }
-      return maybeAppendGemini(ctx, buildMintOnlyMemo(mintEnv, pe, jupEnv), q);
+      const mintMemo = buildMintOnlyMemo(mintEnv, pe, jupEnv);
+      if (contractStatus !== 404) {
+        mintMemo.flags.unshift({ level: "med", text: ["CoinGecko lookup failed (rate limit or network error) — showing on-chain Solana RPC + DEX data only."] });
+      }
+      return maybeAppendGemini(ctx, mintMemo, q);
     }
   }
 

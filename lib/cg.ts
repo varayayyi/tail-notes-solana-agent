@@ -108,8 +108,9 @@ export async function getCoinByContract(mint: string): Promise<Envelope<CoinDeta
     if (!d?.id) return null;
     const chartRaw = await cg<any>(`/coins/${encodeURIComponent(d.id)}/market_chart?vs_currency=usd&days=30&interval=daily`, 300_000).catch(() => ({ prices: [] }));
     return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: buildCoinDetail(d, chartRaw) };
-  } catch {
-    return null;
+  } catch (e) {
+    if (e instanceof Error && e.message.includes("CoinGecko 404")) return null;
+    throw e;
   }
 }
 

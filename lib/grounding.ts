@@ -9,7 +9,7 @@ export type ParsedNum = {
 
 const UP_WORDS = /\b(up|rose|rise|rising|gained|gain|surged|surge|jumped|jump|climbed|climb|higher|added|rallied|rally|increase|increased)\b/i;
 const DOWN_WORDS = /\b(down|fell|fall|falling|dropped|drop|lost|lose|declined|decline|slid|slide|lower|shed|sank|plunged|decrease|decreased)\b/i;
-const ADVICE_WORDS = /\b(buy|sell|invest|guaranteed|safe to|best token|to the moon|moon)\b/i;
+const ADVICE_WORDS = /\b(buy\s+(?:it|now|the\s+dip|more|this|today)|sell\s+(?:it|now|everything|this|today)|invest|guaranteed|safe to|best token|to the moon|moon)\b/i;
 const CURRENCY_HINT = /\b(usd|dollars?|price|market\s*cap|mcap|volume|liquidity|fdv)\b/i;
 
 export function parseNumToken(raw: string): ParsedNum | null {
@@ -90,7 +90,7 @@ export function verifyGroundedText(
 
     const stripped = sentence
       .replace(/\[E\d+(?:\s*,\s*E\d+)*\]/g, "")
-      .replace(/\b\d+(?:\.\d+)?\s*(?:h|hr|hrs|d|w|mo|min|mins|y|yr|yrs)\b/g, "");
+      .replace(/\b\d+(?:\.\d+)?\s*(?:hours?|hrs?|hr|h|days?|d|weeks?|w|months?|mo|mins?|min|years?|yrs?|y)\b/gi, "");
 
     const matches = Array.from(
       stripped.matchAll(/[-+]?\$?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand|million|billion|trillion)|[KMBTkmbt]|%)?/gi)

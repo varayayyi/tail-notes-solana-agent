@@ -17,7 +17,7 @@ Built for the **Long Tail: AI Agents with CoinGecko Data** track (Superteam Earn
   - `03 Head to head`: Side-by-side comparison table and 30-day charts with every cell sourced.
   - `04 New-pool scout` & `Trending-pool scout`: Screens freshly created (`createdAt` sorted) or trending Solana DEX pools against 6 quantitative risk rules.
 - **Direct SPL Mint, Program & Wallet Audits:** Paste any SPL token mint (even unlisted on CoinGecko) for direct on-chain security + DEX pool + Jupiter quote inspection, automatically detects executable Solana program accounts (`executable=true`), or connect Phantom (read-only) / click **Try sample wallet** (demo wallet `445v…yLZs`) for USD-enriched wallet holdings.
-- **Devnet Audit Anchor & Verification:** Computes a deterministic canonical SHA-256 hash of the Evidence Ledger, verdict, kind, and title (excluding AI-synthesized prose), records it on **Solana Devnet** via the Solana Memo Program, and lets anyone click **Verify Anchor** to check the on-chain hash against the current memo.
+- **Devnet Audit Anchor & Verification:** Computes a deterministic canonical SHA-256 hash of the Evidence Ledger, verdict, kind, and title (excluding AI-synthesized prose), records it on **Solana Devnet** via the Solana Memo Program, and lets anyone click **Verify Anchor** / **Verify sig** to check the on-chain hash against the current memo, or click **Export JSON** to download the exact canonical string (`sha256sum <file>` matches the `sha256=` value in the Devnet memo transaction).
 - **Grounded AI Synthesis (`/api/llm`):** Uses **Gemini 3.5 Flash Lite** with post-generation numeric, unit, multiplier, and direction verification against the cited `[E#]` ledger entry plus advice-language filtering (`lib/grounding.ts`), and per-IP rate limiting. Sentences without numbers or advice words are not semantically verified.
 
 ---
@@ -36,9 +36,9 @@ CoinGecko attribution (**Powered by CoinGecko**) is displayed in the header, mem
 
 ## How Solana is Used
 Tail Notes connects directly to **Solana Mainnet-Beta** and **Solana Devnet** via `@solana/web3.js`:
-- **SPL Token Mint Security (`getParsedAccountInfo`, `getTokenLargestAccounts`):** Audits on-chain `mintAuthority`, `freezeAuthority`, total supply, and top-10 holder concentration.
+- **SPL Token Mint Security (`getParsedAccountInfo`, `getTokenLargestAccounts`):** Audits on-chain `mintAuthority`, `freezeAuthority`, Token-2022 program & risky extensions (`transferFee`, `permanentDelegate`, `nonTransferable`, `mintClose`, `transferHook`, `defaultAccountState`), total supply, and top-10 holder concentration (excluding known burn addresses; LP vaults and program-owned accounts are still included).
 - **Wallet Inspection (`getBalance`, `getParsedTokenAccountsByOwner`, `getSignaturesForAddress`):** Reads native SOL balance, SPL & Token-2022 holdings, and recent transaction counts.
-- **Jupiter Aggregator Quote (`/api/jupiter`):** Live `1 SOL → token` swap quote and price impact check.
+- **Jupiter Aggregator Quote (`/api/jupiter`):** Live `1 SOL → token` swap quote, price impact check, and reverse `token → SOL` round-trip quote (`sellOutSol` / `roundTripLossPct`) to check live sellability and spread (reflects current quote state, not a guarantee against future token changes).
 - **Phantom Wallet & Devnet Audit Anchor (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`):** Read-only `Connect Phantom` plus `Anchor Audit (Devnet)` and `Verify Anchor` using full 64-hex canonical SHA-256 of the Evidence Ledger.
 
 ---
@@ -51,6 +51,8 @@ Tail Notes connects directly to **Solana Mainnet-Beta** and **Solana Devnet** vi
 | `COINGECKO_API_PLAN` | Optional | Defaults to `demo` (`api.coingecko.com`); set `pro` for Analyst/Pro (`pro-api.coingecko.com`) |
 | `GEMINI_API_KEY` | Optional | Disables AI synthesis & free-form Q&A; structured deterministic memos still work |
 | `SOLANA_RPC_URL` | Optional | Defaults to `https://api.mainnet-beta.solana.com` |
+| `UPSTASH_REDIS_REST_URL` | Optional | Enables persistent `/api/llm` rate limiting across serverless instances; without Upstash, rate limiting is per-instance in-memory |
+| `UPSTASH_REDIS_REST_TOKEN` | Optional | Auth token paired with `UPSTASH_REDIS_REST_URL` |
 
 ```bash
 git clone https://github.com/varayayyi/tail-notes-solana-agent.git

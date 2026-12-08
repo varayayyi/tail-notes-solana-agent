@@ -7,6 +7,7 @@ if (typeof globalThis !== "undefined") {
   (globalThis as unknown as { Buffer?: typeof Buffer }).Buffer = Buffer;
 }
 import type { Block, DataSource, Flag, LedgerEntry, Memo, Seg } from "@/lib/types";
+import { buildCanonicalString } from "@/lib/canonical";
 import { compact, pct, timeAgo } from "@/lib/format";
 import { AreaChart } from "./Chart";
 
@@ -179,19 +180,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
   const [verifyState, setVerifyState] = useState<"idle" | "checking" | "pending" | "not_found" | "error" | "match" | "mismatch">("idle");
 
   async function computeCanonicalHash() {
-    const canonical = JSON.stringify({
-      title: m.title,
-      kind: m.kind,
-      verdict: m.verdict,
-      ledger: m.ledger.map((e) => ({
-        endpoint: e.endpoint,
-        fetchedAt: e.fetchedAt,
-        id: e.id,
-        label: e.label,
-        source: e.source,
-        display: e.display,
-      })),
-    });
+    const canonical = buildCanonicalString(m);
     const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
     return Array.from(new Uint8Array(hashBuf))
       .map((b) => b.toString(16).padStart(2, "0"))
@@ -276,13 +265,8 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
   }
 
   function handleExportJson() {
-    const payload = {
-      kind: m.kind,
-      title: m.title,
-      verdict: m.verdict ?? null,
-      ledger: m.ledger.map(({ id, label, display, endpoint, fetchedAt }) => ({ id, label, display, endpoint, fetchedAt })),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const canonical = buildCanonicalString(m);
+    const blob = new Blob([canonical], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
