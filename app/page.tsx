@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Coin, DataSource, Envelope, Memo, Pool, Step } from "@/lib/types";
 import { runAgent } from "@/lib/agent";
+import { getSolanaProvider } from "@/lib/wallet";
 import { MemoView } from "@/components/Memo";
 import { FreshPools, Ledger, Steps, Tape } from "@/components/Side";
 
@@ -118,13 +119,9 @@ export default function Home() {
           <button
             type="button"
             onClick={async () => {
-              const w = window as unknown as {
-                phantom?: { solana?: { isPhantom?: boolean; connect: () => Promise<{ publicKey: { toString: () => string } }> } };
-                solana?: { isPhantom?: boolean; connect: () => Promise<{ publicKey: { toString: () => string } }> };
-              };
-              const sol = w.phantom?.solana ?? w.solana;
-              if (!sol?.isPhantom) {
-                setPhantomHint("Install Phantom to connect");
+              const sol = getSolanaProvider();
+              if (!sol) {
+                setPhantomHint("Install a Solana wallet (Phantom, Solflare, Backpack, OKX)");
                 setTimeout(() => setPhantomHint(null), 4000);
                 return;
               }
@@ -135,10 +132,10 @@ export default function Home() {
                 ask(`Audit wallet ${addr}`);
               } catch { /* cancelled */ }
             }}
-            title={connectedAddr ? `Connected: ${connectedAddr} (click to re-audit)` : "Connect Phantom wallet (read-only)"}
+            title={connectedAddr ? `Connected: ${connectedAddr} (click to re-audit)` : "Connect Solana wallet (Phantom, Solflare, Backpack, OKX — read-only)"}
             className={"rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors cursor-pointer " + (connectedAddr ? "border-moss/40 bg-moss/10 text-moss" : "border-ink/20 bg-card text-ink hover:border-ember hover:text-ember")}
           >
-            {connectedAddr ? `● ${connectedAddr.slice(0, 4)}…${connectedAddr.slice(-4)}` : "Connect Phantom"}
+            {connectedAddr ? `● ${connectedAddr.slice(0, 4)}…${connectedAddr.slice(-4)}` : "Connect Wallet"}
           </button>
           {phantomHint && <span className="font-mono text-[10px] text-brick">{phantomHint}</span>}
           <span title="Grounded AI agent combining Solana Mainnet-Beta RPC, CoinGecko API, and Gemini 3.5 Flash Lite synthesis." className="hidden rounded-full border border-ember/40 bg-ember/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ember sm:inline">Solana · AI Agent</span>
