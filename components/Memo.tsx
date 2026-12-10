@@ -9,7 +9,7 @@ if (typeof globalThis !== "undefined") {
 import type { Block, DataSource, Flag, LedgerEntry, Memo, Seg } from "@/lib/types";
 import { buildCanonicalString } from "@/lib/canonical";
 import { compact, pct, timeAgo } from "@/lib/format";
-import { getSolanaProvider } from "@/lib/wallet";
+import { getPhantomProvider } from "@/lib/wallet";
 import { AreaChart } from "./Chart";
 
 const MEMO_PROGRAM_ID = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
@@ -218,9 +218,9 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
   }
 
   async function handleAnchorDevnet() {
-    const sol = getSolanaProvider();
+    const sol = getPhantomProvider();
     if (!sol || typeof sol.signAndSendTransaction !== "function") {
-      setAnchorErr("Install a Solana wallet (Phantom, Solflare, Backpack, OKX) on Devnet to anchor proof.");
+      setAnchorErr("Install Phantom wallet (Devnet) to anchor audit proof on-chain.");
       return;
     }
 

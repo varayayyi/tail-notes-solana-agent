@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Coin, DataSource, Envelope, Memo, Pool, Step } from "@/lib/types";
 import { runAgent } from "@/lib/agent";
-import { getAvailableSolanaWallets, initWalletStandard, setActiveSolanaProvider, type DetectedWallet } from "@/lib/wallet";
+import { getPhantomProvider } from "@/lib/wallet";
 import { MemoView } from "@/components/Memo";
 import { FreshPools, Ledger, Steps, Tape } from "@/components/Side";
 
@@ -30,14 +30,12 @@ export default function Home() {
   const [updated, setUpdated] = useState<string | null>(null);
   const [phantomHint, setPhantomHint] = useState<string | null>(null);
   const [connectedAddr, setConnectedAddr] = useState<string | null>(null);
-  const [walletMenu, setWalletMenu] = useState<DetectedWallet[] | null>(null);
   const [drawer, setDrawer] = useState<"none" | "ledger" | "tape">("none");
   const endRef = useRef<HTMLDivElement>(null);
   const pendingQuery = useRef<string | null>(null);
   const busy = turns.some((t) => t.running);
 
   useEffect(() => {
-    initWalletStandard();
     fetch("/api/markets").then((r) => r.json()).then((e: Envelope<Coin[]>) => { setCoins(e.data); setSrc(e.source); setUpdated(e.fetchedAt); }).finally(() => setLoading(false));
     fetch("/api/pools?kind=new").then((r) => r.json()).then((e: Envelope<Pool[]>) => { setPools(e.data); setPoolSrc(e.source); });
   }, []);
@@ -46,13 +44,33 @@ export default function Home() {
   const memos = turns.map((t) => t.memo).filter(Boolean) as Memo[];
   const activeMemo = memos.find((m) => m.id === activeId) ?? memos[memos.length - 1] ?? null;
 
+  const connectPhantom = useCallback(async (nextQuery?: string) => {
+    const phantom = getPhantomProvider();
+    if (!phantom) {
+      setPhantomHint("Install Phantom wallet to connect");
+      setTimeout(() => setPhantomHint(null), 4000);
+      return;
+    }
+    try {
+      const resp = await phantom.connect();
+      const addr = resp.publicKey.toString();
+      setConnectedAddr(addr);
+      const qToRun = nextQuery ?? pendingQuery.current;
+      pendingQuery.current = null;
+      return { addr, qToRun };
+    } catch {
+      return null;
+    }
+  }, []);
+
   const ask = useCallback(async (q: string, bypassGate = false) => {
     q = q.trim();
     if (!q || busy) return;
     if (!connectedAddr && !bypassGate) {
       pendingQuery.current = q;
-      setWalletMenu(getAvailableSolanaWallets());
-      return;
+      const res = await connectPhantom(q);
+      if (!res) return;
+      q = res.qToRun || q;
     }
     const id = crypto.randomUUID();
     setInput("");
@@ -119,11 +137,14 @@ export default function Home() {
         <div className="ml-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setWalletMenu(getAvailableSolanaWallets())}
-            title={connectedAddr ? `Connected: ${connectedAddr}` : "Connect a Solana wallet (read-only)"}
+            onClick={async () => {
+              const res = await connectPhantom();
+              if (res) ask(res.qToRun || `Audit wallet ${res.addr}`, true);
+            }}
+            title={connectedAddr ? `Connected: ${connectedAddr} (click to re-audit)` : "Connect Phantom wallet (read-only)"}
             className={"rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors cursor-pointer " + (connectedAddr ? "border-moss/40 bg-moss/10 text-moss" : "border-ink/20 bg-card text-ink hover:border-ember hover:text-ember")}
           >
-            {connectedAddr ? `● ${connectedAddr.slice(0, 4)}…${connectedAddr.slice(-4)}` : "Connect Wallet"}
+            {connectedAddr ? `● ${connectedAddr.slice(0, 4)}…${connectedAddr.slice(-4)}` : "Connect Phantom"}
           </button>
           {phantomHint && <span className="font-mono text-[10px] text-brick">{phantomHint}</span>}
           <span title="Grounded AI agent combining Solana Mainnet-Beta RPC, CoinGecko API, and Gemini 3.5 Flash Lite synthesis." className="hidden rounded-full border border-ember/40 bg-ember/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ember sm:inline">Solana · AI Agent</span>
@@ -183,10 +204,18 @@ export default function Home() {
 
           {/* composer */}
           <div className="shrink-0 border-t border-rule bg-paper/90 px-4 pb-3 pt-3 backdrop-blur sm:px-6">
-            <form onSubmit={(e) => { e.preventDefault(); if (!connectedAddr) { setWalletMenu(getAvailableSolanaWallets()); return; } ask(input); }} className="mx-auto flex max-w-[760px] items-center gap-2 rounded-2xl border border-ink/25 bg-card p-1.5 pl-4 shadow-[0_8px_24px_-14px_rgba(27,26,20,.4)] focus-within:border-ink">
+            <form onSubmit={async (e) => {
+              e.preventDefault();
+              if (!connectedAddr) {
+                const res = await connectPhantom();
+                if (res) ask(res.qToRun || `Audit wallet ${res.addr}`, true);
+                return;
+              }
+              ask(input);
+            }} className="mx-auto flex max-w-[760px] items-center gap-2 rounded-2xl border border-ink/25 bg-card p-1.5 pl-4 shadow-[0_8px_24px_-14px_rgba(27,26,20,.4)] focus-within:border-ink">
               <span className="font-mono text-ember">›</span>
-              <input value={input} onChange={(e) => setInput(e.target.value)} disabled={busy || !connectedAddr} placeholder={connectedAddr ? "Ask about a token — “Due diligence on BONK”, “Compare JUP vs RAY”…" : "Connect a Solana wallet first to start researching…"} className="min-w-0 flex-1 bg-transparent py-2 font-sans text-[15px] outline-none placeholder:text-ink-3" />
-              <button type={connectedAddr ? "submit" : "button"} onClick={!connectedAddr ? () => setWalletMenu(getAvailableSolanaWallets()) : undefined} disabled={busy || (!!connectedAddr && !input.trim())} className="rounded-xl bg-ink px-4 py-2 font-sans text-[13px] font-medium text-paper transition enabled:hover:bg-ember disabled:opacity-35 cursor-pointer">{!connectedAddr ? "Connect Wallet" : busy ? "Working…" : "Research"}</button>
+              <input value={input} onChange={(e) => setInput(e.target.value)} disabled={busy || !connectedAddr} placeholder={connectedAddr ? "Ask about a token — “Due diligence on BONK”, “Compare JUP vs RAY”…" : "Connect Phantom wallet first to start researching…"} className="min-w-0 flex-1 bg-transparent py-2 font-sans text-[15px] outline-none placeholder:text-ink-3" />
+              <button type={connectedAddr ? "submit" : "button"} onClick={!connectedAddr ? async () => { const res = await connectPhantom(); if (res) ask(res.qToRun || `Audit wallet ${res.addr}`, true); } : undefined} disabled={busy || (!!connectedAddr && !input.trim())} className="rounded-xl bg-ink px-4 py-2 font-sans text-[13px] font-medium text-paper transition enabled:hover:bg-ember disabled:opacity-35 cursor-pointer">{!connectedAddr ? "Connect Phantom" : busy ? "Working…" : "Research"}</button>
             </form>
             <div className="mx-auto mt-2 flex max-w-[760px] flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-ink-3">
               <span>Powered by <a className="text-ink-2 underline decoration-dotted hover:text-ember" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">CoinGecko API</a>{updated && <> · tape updated {new Date(updated).toLocaleTimeString("en-GB")}</>}</span>
@@ -216,61 +245,6 @@ export default function Home() {
           </div>
         </aside>
       </div>
-
-      {walletMenu && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-ink/40 p-4 backdrop-blur-[2px]" onClick={() => setWalletMenu(null)}>
-          <div className="w-full max-w-[380px] rounded-2xl border border-rule bg-card p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between border-b border-rule pb-3">
-              <div>
-                <div className="font-serif text-[20px] font-semibold">Connect Solana Wallet</div>
-                <div className="font-mono text-[10px] uppercase tracking-wider text-ink-3">Wallet Standard · Devnet & Mainnet</div>
-              </div>
-              <button type="button" onClick={() => setWalletMenu(null)} className="rounded-lg border border-rule bg-paper px-2 py-1 font-mono text-[10px] text-ink-2 hover:text-ink cursor-pointer">ESC</button>
-            </div>
-
-            {connectedAddr && (
-              <div className="mt-3 flex items-center justify-between rounded-xl border border-moss/30 bg-moss/10 px-3 py-2 font-mono text-[11px] text-moss">
-                <span>Connected: {connectedAddr.slice(0, 6)}…{connectedAddr.slice(-6)}</span>
-                <div className="flex items-center gap-2">
-                  <button type="button" onClick={() => { setWalletMenu(null); ask(`Audit wallet ${connectedAddr}`); }} className="underline cursor-pointer">Audit</button>
-                  <button type="button" onClick={() => { setConnectedAddr(null); setActiveSolanaProvider(null); setWalletMenu(null); }} className="text-brick underline cursor-pointer">Disconnect</button>
-                </div>
-              </div>
-            )}
-
-            <div className="mt-4 space-y-2">
-              {walletMenu.length > 0 ? (
-                walletMenu.map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    onClick={async () => {
-                      setWalletMenu(null);
-                      try {
-                        setActiveSolanaProvider(w.provider);
-                        const resp = await w.provider.connect();
-                        const addr = resp.publicKey.toString();
-                        setConnectedAddr(addr);
-                        const nextQ = pendingQuery.current;
-                        pendingQuery.current = null;
-                        ask(nextQ || `Audit wallet ${addr}`, true);
-                      } catch { /* cancelled */ }
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl border border-rule bg-paper px-3.5 py-2.5 text-left transition hover:border-ember cursor-pointer"
-                  >
-                    <span className="font-sans text-[14px] font-medium text-ink">{w.name}</span>
-                    <span className="rounded-full bg-moss/10 px-2 py-0.5 font-mono text-[10px] uppercase text-moss">Detected →</span>
-                  </button>
-                ))
-              ) : (
-                <div className="rounded-xl border border-dashed border-rule bg-paper p-4 text-center font-sans text-[13px] text-ink-2">
-                  No Solana wallet extension detected in this browser. Install Phantom, Solflare, Backpack, or OKX Wallet to connect.
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       {drawer !== "none" && (
         <div className="fixed inset-0 z-50 flex justify-end bg-ink/35 backdrop-blur-[1px] xl:hidden" onClick={() => setDrawer("none")}>
