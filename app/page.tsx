@@ -28,6 +28,7 @@ export default function Home() {
   const [tab, setTab] = useState<"ledger" | "pools">("pools");
   const [updated, setUpdated] = useState<string | null>(null);
   const [phantomHint, setPhantomHint] = useState<string | null>(null);
+  const [connectedAddr, setConnectedAddr] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<"none" | "ledger" | "tape">("none");
   const endRef = useRef<HTMLDivElement>(null);
   const busy = turns.some((t) => t.running);
@@ -129,13 +130,15 @@ export default function Home() {
               }
               try {
                 const resp = await sol.connect();
-                ask(`Audit wallet ${resp.publicKey.toString()}`);
+                const addr = resp.publicKey.toString();
+                setConnectedAddr(addr);
+                ask(`Audit wallet ${addr}`);
               } catch { /* cancelled */ }
             }}
-            title="Connect Phantom wallet (read-only)"
-            className="rounded-full border border-ink/20 bg-card px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ink hover:border-ember hover:text-ember transition-colors cursor-pointer"
+            title={connectedAddr ? `Connected: ${connectedAddr} (click to re-audit)` : "Connect Phantom wallet (read-only)"}
+            className={"rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors cursor-pointer " + (connectedAddr ? "border-moss/40 bg-moss/10 text-moss" : "border-ink/20 bg-card text-ink hover:border-ember hover:text-ember")}
           >
-            Connect Phantom
+            {connectedAddr ? `● ${connectedAddr.slice(0, 4)}…${connectedAddr.slice(-4)}` : "Connect Phantom"}
           </button>
           {phantomHint && <span className="font-mono text-[10px] text-brick">{phantomHint}</span>}
           <span title="Grounded AI agent combining Solana Mainnet-Beta RPC, CoinGecko API, and Gemini 3.5 Flash Lite synthesis." className="hidden rounded-full border border-ember/40 bg-ember/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ember sm:inline">Solana · AI Agent</span>
