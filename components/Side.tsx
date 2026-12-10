@@ -129,6 +129,11 @@ export function FreshPools({ pools, source, loading }: { pools: Pool[]; source: 
 export type BriefResponse = {
   available: boolean;
   reason?: string;
+  history?: Array<{
+    generatedAt: string;
+    totalScreened: number;
+    counts: { pass: number; wait: number; fail: number };
+  }>;
   brief?: {
     generatedAt: string;
     endpoint: string;
@@ -160,14 +165,15 @@ export function DailyBriefPanel({ data, loading }: { data: BriefResponse | null;
     return (
       <div className="px-4 py-6">
         <div className="rounded-xl border border-dashed border-rule bg-card p-4 font-sans text-[12.5px] leading-relaxed text-ink-2">
-          <div className="mb-1 font-mono text-[10px] uppercase tracking-wider text-ember">Autonomous Cron · 06:00 WIB</div>
-          {data?.reason || "No autonomous Daily Brief stored yet. Vercel Cron runs once daily at 23:00 UTC (06:00 WIB) with zero human input."}
+          <div className="mb-1 font-mono text-[10px] uppercase tracking-wider text-ember">Autonomous Cron · ~06:00 WIB</div>
+          {data?.reason || "First autonomous Daily Brief is scheduled around 06:00 WIB (23:00 UTC) with zero human input."}
         </div>
       </div>
     );
   }
   const b = data.brief;
   const wibTime = new Date(b.generatedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit" });
+  const hist = data.history ?? [];
   return (
     <div className="space-y-3 px-3 pb-6">
       <div className="rounded-xl border border-moss/30 bg-moss/10 px-3 py-2 font-mono text-[10px] text-moss">
@@ -189,6 +195,19 @@ export function DailyBriefPanel({ data, loading }: { data: BriefResponse | null;
       {b.dropped.length > 0 && (
         <div className="rounded-lg border border-dashed border-rule px-3 py-2 font-mono text-[10px] text-ink-3">
           Dropped {b.dropped.length} pool(s): {b.dropped.slice(0, 3).map((d) => `${d.name} (${d.why[0]})`).join(" · ")}
+        </div>
+      )}
+      {hist.length > 1 && (
+        <div className="rounded-lg border border-rule bg-card/60 px-3 py-2">
+          <div className="mb-1.5 font-mono text-[9.5px] uppercase tracking-wider text-ink-3">Recent autonomous runs ({hist.length})</div>
+          <ul className="space-y-1 font-mono text-[10px] text-ink-2">
+            {hist.slice(0, 7).map((h, i) => (
+              <li key={`${h.generatedAt}-${i}`} className="flex items-center justify-between">
+                <span>{new Date(h.generatedAt).toLocaleString("en-GB", { timeZone: "Asia/Jakarta", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })} WIB</span>
+                <span>{h.counts.pass}p / {h.counts.wait}w / {h.counts.fail}f</span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </div>

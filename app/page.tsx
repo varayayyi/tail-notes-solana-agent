@@ -13,7 +13,7 @@ const PROMPTS = [
   { n: "01", t: "Due diligence", q: "Write a due-diligence memo on POPCAT", d: "Price, dilution, liquidity & risk flags" },
   { n: "02", t: "Why did it move?", q: "Why did WIF move today?", d: "Attribution vs. peers, volume & pools" },
   { n: "03", t: "Head to head", q: "Compare JUP vs RAY", d: "Side-by-side, every cell sourced" },
-  { n: "04", t: "New-pool scout", q: "Scout new Solana pools", d: "Six risk rules on fresh liquidity" },
+  { n: "04", t: "Graduated-pool scout", q: "Scout graduated Solana pools (2-48h)", d: "On-chain authority & liquidity rules" },
 ];
 
 export default function Home() {
@@ -31,17 +31,16 @@ export default function Home() {
   const [brief, setBrief] = useState<BriefResponse | null>(null);
   const [briefLoading, setBriefLoading] = useState(true);
   const [updated, setUpdated] = useState<string | null>(null);
-  const { publicKey, connected } = useWallet();
+  const { publicKey } = useWallet();
   const { setVisible } = useWalletModal();
   const connectedAddr = publicKey?.toBase58() ?? null;
-  const [drawer, setDrawer] = useState<"none" | "ledger" | "tape">("none");
+  const [drawer, setDrawer] = useState<"none" | "ledger" | "tape" | "brief">("none");
   const endRef = useRef<HTMLDivElement>(null);
-  const lastAuditedWallet = useRef<string | null>(null);
   const busy = turns.some((t) => t.running);
 
   useEffect(() => {
-    fetch("/api/markets").then((r) => r.json()).then((e: Envelope<Coin[]>) => { setCoins(e.data); setSrc(e.source); setUpdated(e.fetchedAt); }).finally(() => setLoading(false));
-    fetch("/api/pools?kind=new").then((r) => r.json()).then((e: Envelope<Pool[]>) => { setPools(e.data); setPoolSrc(e.source); });
+    fetch("/api/markets").then((r) => r.json()).then((e: Envelope<Coin[]>) => { setCoins(e.data); setSrc(e.source); setUpdated(e.fetchedAt); }).catch(() => {}).finally(() => setLoading(false));
+    fetch("/api/pools?kind=new").then((r) => r.json()).then((e: Envelope<Pool[]>) => { setPools(e.data); setPoolSrc(e.source); }).catch(() => {});
     fetch("/api/brief").then((r) => r.json()).then((b: BriefResponse) => setBrief(b)).catch(() => {}).finally(() => setBriefLoading(false));
   }, []);
 
@@ -81,21 +80,11 @@ export default function Home() {
   }, [busy, coins]);
 
   useEffect(() => {
-    if (connected && connectedAddr && lastAuditedWallet.current !== connectedAddr && !busy) {
-      lastAuditedWallet.current = connectedAddr;
-      ask(`Audit wallet ${connectedAddr}`);
-    }
-    if (!connected) {
-      lastAuditedWallet.current = null;
-    }
-  }, [connected, connectedAddr, busy, ask]);
-
-  useEffect(() => {
     // deep-link for demos: /?ask=Compare%20JUP%20vs%20RAY
     if (auto.current || loading || !coins.length) return;
     const q = new URLSearchParams(window.location.search).get("ask");
     auto.current = true;
-    if (q) ask(q);
+    if (q) queueMicrotask(() => ask(q));
   }, [loading, coins, ask]);
 
   useEffect(() => {
@@ -133,6 +122,16 @@ export default function Home() {
           >
             Try demo
           </button>
+          {connectedAddr && (
+            <button
+              type="button"
+              onClick={() => ask(`Audit wallet ${connectedAddr}`)}
+              disabled={busy}
+              className="hidden rounded-full border border-moss/40 bg-moss/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-moss hover:border-ink transition-colors cursor-pointer disabled:opacity-40 sm:inline"
+            >
+              Audit my wallet
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setVisible(true)}
@@ -208,6 +207,7 @@ export default function Home() {
               <span className="flex items-center gap-2">
                 <button type="button" onClick={() => setDrawer("tape")} className="rounded border border-rule bg-card px-2 py-0.5 text-[10px] text-ink-2 hover:text-ink lg:hidden">Tape ({coins.length})</button>
                 <button type="button" onClick={() => setDrawer("ledger")} className="rounded border border-rule bg-card px-2 py-0.5 text-[10px] text-ink-2 hover:text-ink xl:hidden">Ledger {activeMemo ? `(${activeMemo.ledger.length})` : ""}</button>
+                <button type="button" onClick={() => setDrawer("brief")} className="rounded border border-rule bg-card px-2 py-0.5 text-[10px] text-ink-2 hover:text-ink xl:hidden">Brief</button>
                 <span>Solana RPC + Grounded AI · not financial advice</span>
               </span>
             </div>
@@ -236,12 +236,14 @@ export default function Home() {
         <div className="fixed inset-0 z-50 flex justify-end bg-ink/35 backdrop-blur-[1px] xl:hidden" onClick={() => setDrawer("none")}>
           <div className="flex h-full w-full max-w-[360px] flex-col border-l border-rule bg-paper shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b border-rule px-4 py-3 font-mono text-[11px] uppercase tracking-[0.14em]">
-              <span>{drawer === "tape" ? "The Tape" : "Evidence ledger"}</span>
+              <span>{drawer === "tape" ? "The Tape" : drawer === "brief" ? "Daily brief" : "Evidence ledger"}</span>
               <button type="button" onClick={() => setDrawer("none")} className="rounded border border-rule bg-card px-2 py-0.5 text-[10px] text-ink-2 hover:text-ink">Close</button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto pt-2">
               {drawer === "tape" ? (
                 <Tape coins={coins} source={src} loading={loading} onPick={(c) => { setDrawer("none"); ask(`Write a due-diligence memo on ${c.symbol}`); }} />
+              ) : drawer === "brief" ? (
+                <DailyBriefPanel data={brief} loading={briefLoading} />
               ) : (
                 <Ledger entries={activeMemo?.ledger ?? []} hot={hot} pinned={pinned} setHot={setHot} />
               )}

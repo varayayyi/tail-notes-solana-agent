@@ -8,8 +8,12 @@ const ONE_SOL_LAMPORTS = 1_000_000_000;
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const outputMint = searchParams.get("mint")?.trim() || "";
-  const rawDecimals = Number(searchParams.get("decimals") || "6");
-  const decimals = Number.isInteger(rawDecimals) && rawDecimals >= 0 && rawDecimals <= 18 ? rawDecimals : 6;
+  const decimalsParam = searchParams.get("decimals");
+  const rawDecimals = decimalsParam === null ? 6 : Number(decimalsParam);
+  if (!Number.isInteger(rawDecimals) || rawDecimals < 0 || rawDecimals > 18) {
+    return Response.json({ error: "Invalid decimals (must be integer 0..18)" }, { status: 400 });
+  }
+  const decimals = rawDecimals;
 
   if (!outputMint || outputMint === SOL_MINT || !isValidSolanaAddress(outputMint)) {
     return Response.json({ error: "Valid non-SOL base58 output mint required" }, { status: 400 });

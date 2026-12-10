@@ -262,7 +262,7 @@ function buildWalletMemo(solEnv: Envelope<WalletAudit>): Memo {
     kind: "dd",
     title: `Solana wallet ${shortAddr(w.address)} — on-chain audit`,
     subtitle: `${usd(w.totalUsd ?? 0)} · ${w.solBalance.toFixed(3)} SOL · ${w.splTokenCount} SPL tokens`,
-    verdict: { label: "On-chain verified", tone: "good" },
+    verdict: { label: `${w.splTokenCount} SPL tokens · RPC read`, tone: "good" },
     blocks,
     flags,
     ledger: L.entries,
@@ -384,14 +384,21 @@ function buildDD(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, solMint
     const m = solMintEnv.data;
     const mintAuth = L.add(`${c.symbol} mint authority`, m.mintAuthority ? "ACTIVE" : "RENOUNCED", `${solMintEnv.endpoint} · mintAuthority`, solMintEnv.fetchedAt, "live", `https://solscan.io/token/${m.mint}`);
     const freezeAuth = L.add(`${c.symbol} freeze authority`, m.freezeAuthority ? "ACTIVE" : "DISABLED", `${solMintEnv.endpoint} · freezeAuthority`, solMintEnv.fetchedAt, "live", `https://solscan.io/token/${m.mint}`);
-    const top10 = m.top10HolderPct !== null ? L.add(`${c.symbol} top-10 holder share`, `${m.top10HolderPct.toFixed(1)}%`, `${solMintEnv.endpoint} · getTokenLargestAccounts`, solMintEnv.fetchedAt, "live", `https://solscan.io/token/${m.mint}`) : null;
+    const top10 = m.top10HolderPct !== null
+      ? L.add(`${c.symbol} top-10 holder share`, `${m.top10HolderPct.toFixed(1)}%`, `${solMintEnv.endpoint} · getTokenLargestAccounts`, solMintEnv.fetchedAt, solMintEnv.source, `https://solscan.io/token/${m.mint}`)
+      : L.add(`${c.symbol} top-10 holder share`, "unavailable", `${solMintEnv.endpoint} · getTokenLargestAccounts`, solMintEnv.fetchedAt, solMintEnv.source, `https://solscan.io/token/${m.mint}`);
 
     if (m.mintAuthority) { flags.push({ level: "high", text: ["On-chain mint authority is ", mintAuth, " — supply can be inflated."] }); score -= 18; }
     else flags.push({ level: "low", text: ["On-chain mint authority is ", mintAuth, " (fixed supply)."] });
 
     if (m.freezeAuthority) { flags.push({ level: "med", text: ["On-chain freeze authority is ", freezeAuth, "."] }); score -= 10; }
     score -= applyToken2022Checks(m, flags);
-    if (top10 && m.top10HolderPct && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply (excluding burn addresses)."] }); score -= 8; }
+    if (m.top10HolderPct === null) {
+      flags.push({ level: "info", text: ["Top-10 holder share is ", top10, " (Solana RPC largest-accounts query rate-limited or omitted)."] });
+    } else if (m.top10HolderPct > 50) {
+      flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply (excluding burn addresses)."] });
+      score -= 8;
+    }
 
     blocks.push({
       kind: "p",
@@ -492,13 +499,38 @@ function buildCompare(a: Envelope<CoinDetail>, b: Envelope<CoinDetail>): Memo {
   };
 }
 
-function buildScout(pe: Envelope<Pool[]>, isTrending = false, mintMap?: Map<string, MintScreenInput | null>): Memo {
+async function mapLimit<T, R>(xs: T[], n: number, f: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(xs.length);
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(n, xs.length || 1) }, async () => {
+      while (i < xs.length) {
+        const k = i++;
+        out[k] = await f(xs[k]);
+      }
+    })
+  );
+  return out;
+}
+
+function buildScout(pe: Envelope<Pool[]>, mode: "new" | "trending" | "graduated" = "new", mintMap?: Map<string, MintScreenInput | null>): Memo {
   const L = new Ledger();
+  const isTrending = mode !== "new";
   const ep = isTrending ? "/onchain/networks/solana/trending_pools" : "/onchain/networks/solana/new_pools";
   const scored = pe.data.map((p) => {
     const mintInfo = p.baseMint && mintMap ? mintMap.get(p.baseMint) ?? null : null;
     const res = screenPool(p, mintInfo);
     const ref = L.add(`${p.name} liquidity`, compact(p.liquidity), ep, pe.fetchedAt, pe.source, `https://www.geckoterminal.com/solana/pools/${p.address}`);
+    if (res.hardFlags.length > 0) {
+      L.add(
+        `${p.name} hard fail`,
+        res.hardFlags.join("; "),
+        p.baseMint ? `Solana RPC · ${shortAddr(p.baseMint)}` : ep,
+        pe.fetchedAt,
+        pe.source,
+        p.baseMint ? `https://solscan.io/token/${p.baseMint}` : undefined
+      );
+    }
     return { pool: p, flags: res.allFlags, ref: ref.ref, res };
   });
   scored.sort((a, b) => a.res.risk - b.res.risk);
@@ -507,16 +539,17 @@ function buildScout(pe: Envelope<Pool[]>, isTrending = false, mintMap?: Map<stri
   const waitN = scored.filter((s) => s.res.status === "wait").length;
   const failN = scored.filter((s) => s.res.status === "fail").length;
   const nScr = L.add("Pools screened", String(verdicts.length), ep, pe.fetchedAt, pe.source);
-  const nWait = L.add("Wait-list pools", String(waitN), "derived · <2h age or <300 txns", pe.fetchedAt, pe.source);
-  const nFail = L.add("Hard-failed pools", String(failN), "derived · live mint/freeze or >60% top10", pe.fetchedAt, pe.source);
+  const nWait = L.add("Wait-list pools", String(waitN), "derived · <2h age, <300 txns, or unchecked mint", pe.fetchedAt, pe.source);
+  const nFail = L.add("Hard-failed pools", String(failN), "derived · live mint/freeze, >60% top10, or <$5K liq", pe.fetchedAt, pe.source);
+  const title = mode === "graduated" ? "Graduated-pool scout (2–48h) — Solana" : mode === "trending" ? "Trending-pool scout — Solana" : "New-pool scout — Solana";
   return {
-    id: crypto.randomUUID(), kind: "scout", title: isTrending ? "Trending-pool scout — Solana" : "New-pool scout — Solana", subtitle: "Ranked by risk score (on-chain + DEX rules)",
+    id: crypto.randomUUID(), kind: "scout", title, subtitle: "Ranked by risk score (on-chain + DEX rules)",
     verdict: { label: `${passN} pass · ${waitN} wait · ${failN} fail`, tone: failN === verdicts.length ? "bad" : passN > 0 ? "good" : "warn" },
     blocks: [
-      { kind: "p", heading: "Brief", segs: ["Screened ", nScr, isTrending ? " trending Solana DEX pools" : " freshly created Solana pools", " with on-chain authority checks: ", nWait, " need wait time (<2h / <300 txns) and ", nFail, " failed hard safety rules."] },
+      { kind: "p", heading: "Brief", segs: ["Screened ", nScr, mode === "graduated" ? " graduated Solana DEX pools (2–48h, ≥$25K liq)" : isTrending ? " trending Solana DEX pools" : " freshly created Solana pools", " with on-chain authority checks: ", nWait, " need wait time and ", nFail, " failed hard safety rules."] },
       { kind: "pools", heading: "Screen results (lowest risk first)", pools: verdicts },
     ],
-    flags: [{ level: "info", text: ["Hard fail: live mint/freeze authority or top-10 > 60% · Soft warn: liquidity < $25K, churn > 20×, 1h move > 25%, FDV > 100× · Wait: age < 2h or < 300 txns."] }],
+    flags: [{ level: "info", text: ["Hard fail: live mint/freeze authority, top-10 > 60%, or liq < $5K · Soft warn: liq < $25K, churn > 20×, 1h move > 25%, FDV > 100× · Wait: age < 2h, < 300 txns, or unchecked mint."] }],
     ledger: L.entries, charts: {}, sources: [pe.source],
   };
 }
@@ -573,7 +606,7 @@ async function maybeAppendGemini(ctx: Ctx, memo: Memo, question: string): Promis
         body: JSON.stringify({ question, title: memo.title, ledger: memo.ledger }),
       });
       const json = (await r.json()) as { mode?: string; commentary?: string | null };
-      return { v: json, ok: true, detail: json.mode === "gemini-llm" ? "Gemini 3.5 Flash Lite" : "deterministic grounded" };
+      return { v: json, ok: true, detail: json.mode === "gemini-llm" ? "Gemini 3.5 Flash Lite" : "rule-based (no LLM)" };
     } catch {
       return { v: { mode: "rule-based", commentary: null }, ok: false };
     }
@@ -597,6 +630,12 @@ async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promi
   const topVol = [...ctx.universe].sort((a, b) => b.vol24 - a.vol24).slice(0, 3);
   const eCount = L.add("Solana tape tokens scanned", String(ctx.universe.length), "/coins/markets?category=solana-ecosystem", at, "live");
   const topRefs = topVol.map((c) => L.add(`${c.symbol} 24h volume`, compact(c.vol24), `/coins/${c.id}`, at, "live", `https://www.coingecko.com/en/coins/${c.id}`));
+  const epMarket = "/coins/markets?category=solana-ecosystem";
+  for (const c of ctx.universe.slice(0, 10)) {
+    L.add(`${c.symbol} price`, usd(c.price), epMarket, at, "live", `https://www.coingecko.com/en/coins/${c.id}`);
+    L.add(`${c.symbol} 24h change`, pct(c.chg24), epMarket, at, "live");
+    L.add(`${c.symbol} 24h volume`, compact(c.vol24), epMarket, at, "live");
+  }
 
   const res = await tick(ctx, "llm-free", "Understanding query with Gemini 3.5 Flash Lite", "/api/llm", async () => {
     try {
@@ -605,6 +644,7 @@ async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promi
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           question: q,
+          ledger: L.entries.map((e) => ({ id: e.id, label: e.label, display: e.display, endpoint: e.endpoint })),
           universe: ctx.universe.slice(0, 40).map((c) => ({
             symbol: c.symbol,
             name: c.name,
@@ -669,16 +709,8 @@ async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promi
   }
 
   if (res?.commentary) {
-    // Register top universe figures in Evidence Ledger so freeform market answers have real chips
-    const ep = "/coins/markets?category=solana-ecosystem";
-    for (const c of ctx.universe.slice(0, 10)) {
-      L.add(`${c.symbol} price`, usd(c.price), ep, at, "live", `https://www.coingecko.com/en/coins/${c.id}`);
-      L.add(`${c.symbol} 24h change`, pct(c.chg24), ep, at, "live");
-      L.add(`${c.symbol} 24h volume`, compact(c.vol24), ep, at, "live");
-    }
-    const verified = verifyGroundedText(res.commentary, L.entries, false);
-    if (!verified) return unavailableMemo(q, "AI market summary failed grounding verification");
-    const segs = parseCitationSegs(verified, L.entries);
+    const segs = parseCitationSegs(res.commentary, L.entries);
+    if (segs.length === 0) return unavailableMemo(q, "AI market summary failed grounding verification");
     return {
       id: crypto.randomUUID(),
       kind: "dd",
@@ -686,7 +718,7 @@ async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promi
       subtitle: "Grounded Gemini 3.5 Flash Lite · Live Solana Tape",
       verdict: { label: "AI Market Brief", tone: "neutral" },
       blocks: [
-        { kind: "p", heading: "AI Analyst Answer (Gemini 3.5 Flash Lite)", segs: segs.length > 0 ? segs : [verified] },
+        { kind: "p", heading: "AI Analyst Answer (Gemini 3.5 Flash Lite)", segs },
         { kind: "p", heading: "Live tape context", segs: ["Scanned ", eCount, " Solana tokens. Highest 24h volume leaders include ", topVol[0]?.symbol ?? "—", " (", topRefs[0] ?? "—", ")."] },
       ],
       flags: [{ level: "info", text: ["Answer verified against live CoinGecko Solana ecosystem snapshot (", eCount, " tokens)."] }],
@@ -774,35 +806,49 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
     }
   }
 
-  const isTrendingPool = /trending pool|hot pool|top pool/.test(lower);
+  const isGraduatedPool = /graduat|2.?48/.test(lower);
+  const isTrendingPool = isGraduatedPool || /trending pool|hot pool|top pool/.test(lower);
   const kind: Memo["kind"] = isTrendingPool || /new pool|scout|fresh pool|pools?\b.*(screen|new|today)|screen/.test(lower) ? "scout"
     : /\bvs\.?\b|compare|versus/.test(lower) ? "compare"
     : /why|moved?\b|pump|dump|drop|rall|crash|surge|jump|spik/.test(lower) ? "move" : "dd";
 
   if (kind === "scout") {
     const poolKind = isTrendingPool ? "trending" : "new";
-    const pe = await tick(ctx, "pools", isTrendingPool ? "Fetching trending Solana pools" : "Fetching newest Solana pools", `/onchain/networks/solana/${poolKind}_pools`, async () => {
+    const pe = await tick(ctx, "pools", isGraduatedPool ? "Fetching graduated Solana pools (2–48h)" : isTrendingPool ? "Fetching trending Solana pools" : "Fetching newest Solana pools", `/onchain/networks/solana/${poolKind}_pools`, async () => {
       const { json } = await getJSON<Envelope<Pool[]>>(`/api/pools?kind=${poolKind}`);
       return { v: json, ok: !!json, detail: json?.source === "sample" ? "sample fallback" : undefined };
     });
     if (!pe || pe.source === "sample") {
       return unavailableMemo(q, "CoinGecko onchain pool API was unavailable or rate-limited");
     }
-    const mints = Array.from(new Set(pe.data.slice(0, 8).map((p) => p.baseMint).filter((m): m is string => Boolean(m))));
+    let poolList = pe.data;
+    if (isGraduatedPool) {
+      const nowMs = Date.now();
+      const grad = pe.data.filter((p) => {
+        const ageH = (nowMs - new Date(p.createdAt).getTime()) / 3_600_000;
+        return Number.isFinite(ageH) && ageH >= 2 && ageH <= 48 && p.liquidity >= 25_000;
+      });
+      if (grad.length >= 3) poolList = grad;
+      else {
+        const liqFiltered = pe.data.filter((p) => p.liquidity >= 25_000);
+        if (liqFiltered.length >= 3) poolList = liqFiltered;
+      }
+    }
+    const mints = Array.from(new Set(poolList.map((p) => p.baseMint).filter((m): m is string => Boolean(m))));
     const mintMap = new Map<string, MintScreenInput | null>();
     if (mints.length > 0) {
-      await tick(ctx, "pool-mints", `Checking on-chain mint authority for top ${mints.length} pools`, "Solana RPC · getParsedAccountInfo", async () => {
-        const res = await Promise.all(
-          mints.map(async (m) => {
-            const { json } = await getJSON<Envelope<MintAudit>>(`/api/solana?address=${encodeURIComponent(m)}`);
-            return [m, json?.data?.kind === "mint" ? json.data : null] as const;
-          })
-        );
+      await tick(ctx, "pool-mints", `Checking on-chain mint authority for ${mints.length} pools`, "Solana RPC · getParsedAccountInfo", async () => {
+        const res = await mapLimit(mints, 4, async (m) => {
+          const { json } = await getJSON<Envelope<MintAudit>>(`/api/solana?address=${encodeURIComponent(m)}`);
+          return [m, json?.data?.kind === "mint" ? json.data : null] as const;
+        });
         res.forEach(([m, info]) => mintMap.set(m, info));
         return { v: res, ok: true, detail: `${res.filter(([, i]) => !!i).length} audited` };
       });
     }
-    return maybeAppendGemini(ctx, buildScout(pe, isTrendingPool, mintMap), q);
+    const scopedPe: Envelope<Pool[]> = { ...pe, data: poolList };
+    const scoutMode = isGraduatedPool ? "graduated" : isTrendingPool ? "trending" : "new";
+    return maybeAppendGemini(ctx, buildScout(scopedPe, scoutMode, mintMap), q);
   }
 
   const coins: Array<{ id: string; name: string; symbol?: string }> = resolveCoins(q, ctx.universe);

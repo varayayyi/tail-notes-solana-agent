@@ -21,20 +21,22 @@ export function screenPool(p: Pool, mint?: MintScreenInput | null, nowMs = Date.
   const softFlags: string[] = [];
   const waitFlags: string[] = [];
 
+  if (!mint) waitFlags.push("Mint security unchecked");
   if (mint?.mintAuthority) hardFlags.push("Mint authority active");
   if (mint?.freezeAuthority) hardFlags.push("Freeze authority active");
   if (mint?.top10HolderPct != null && mint.top10HolderPct > 60) {
     hardFlags.push(`Top-10 holders ${mint.top10HolderPct.toFixed(0)}%`);
   }
 
-  if (p.liquidity < 25_000) softFlags.push("Thin liquidity (<$25K)");
+  if (p.liquidity < 5_000) hardFlags.push("Liquidity < $5K");
+  else if (p.liquidity < 25_000) softFlags.push("Thin liquidity (<$25K)");
   if (p.liquidity > 0 && p.vol24 / p.liquidity > 20) softFlags.push("Churn > 20× liquidity");
   if (Math.abs(p.chg1h) > 25) softFlags.push("Violent 1h move");
   if (p.fdv && p.liquidity > 0 && p.fdv / p.liquidity > 100) softFlags.push("FDV ≫ liquidity");
 
   const ageMin = (nowMs - new Date(p.createdAt).getTime()) / 60_000;
   if (Number.isFinite(ageMin) && ageMin < 120) waitFlags.push("New (<2h old) — wait");
-  if (p.txns24 > 0 && p.txns24 < 300) waitFlags.push("Low activity (<300 txns) — wait");
+  if (p.txns24 < 300) waitFlags.push("Low activity (<300 txns) — wait");
 
   const status: "pass" | "wait" | "fail" =
     hardFlags.length > 0 ? "fail" : waitFlags.length > 0 || softFlags.length > 0 ? "wait" : "pass";

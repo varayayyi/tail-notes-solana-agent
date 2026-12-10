@@ -100,7 +100,10 @@ export async function inspectSolanaAddress(address: string): Promise<MintAudit |
       const decimals = parsed.info?.decimals ?? 0;
       const rawSupply = Number(parsed.info?.supply ?? "0");
       const supply = decimals > 0 ? rawSupply / Math.pow(10, decimals) : rawSupply;
-      const largest = await connection.getTokenLargestAccounts(pubkey).catch(() => ({ value: [] }));
+      const largest = await connection.getTokenLargestAccounts(pubkey).catch((err) => {
+        console.warn("[solana] getTokenLargestAccounts failed:", clean, err instanceof Error ? err.message : String(err));
+        return { value: [] };
+      });
 
       const topRaw = largest.value.slice(0, 10);
       const ownerMap = new Map<string, string>();

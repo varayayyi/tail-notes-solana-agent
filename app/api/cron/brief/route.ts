@@ -1,6 +1,7 @@
 import { getPools } from "@/lib/cg";
 import { inspectSolanaAddress } from "@/lib/solana";
 import { screenPool } from "@/lib/screen";
+import { redis, storeReady } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -24,37 +25,61 @@ export type DailyBrief = {
   dropped: Array<{ name: string; address: string; why: string[] }>;
 };
 
-const g = globalThis as unknown as { __latestBrief?: DailyBrief };
+async function mapLimit<T, R>(xs: T[], n: number, f: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(xs.length);
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(n, xs.length || 1) }, async () => {
+      while (i < xs.length) {
+        const k = i++;
+        out[k] = await f(xs[k]);
+      }
+    })
+  );
+  return out;
+}
 
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET?.trim();
-  if (secret && req.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!secret) {
+    return Response.json({ error: "cron_secret_missing" }, { status: 503 });
+  }
+  if (req.headers.get("authorization") !== `Bearer ${secret}`) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
+  if (!storeReady) {
+    return Response.json({ error: "store_not_configured" }, { status: 503 });
+  }
 
-  const poolsEnv = await getPools("new");
-  if (poolsEnv.source !== "live" || poolsEnv.data.length === 0) {
+  const [trendingEnv, newEnv] = await Promise.all([getPools("trending"), getPools("new")]);
+  const merged = [...trendingEnv.data, ...newEnv.data];
+  const seen = new Set<string>();
+  const uniquePools = merged.filter((p) => {
+    if (seen.has(p.address)) return false;
+    seen.add(p.address);
+    return true;
+  });
+
+  if (uniquePools.length === 0) {
     return Response.json({ ok: false, error: "pool_data_unavailable" }, { status: 502 });
   }
 
-  const top = poolsEnv.data.slice(0, 12);
-  const checked = await Promise.all(
-    top.map(async (p) => {
-      const mintInfo = p.baseMint
-        ? await inspectSolanaAddress(p.baseMint)
-            .then((r) => (r.kind === "mint" ? r : null))
-            .catch(() => null)
-        : null;
-      const res = screenPool(p, mintInfo);
-      return { pool: p, res };
-    })
-  );
+  const top = uniquePools.slice(0, 12);
+  const checked = await mapLimit(top, 4, async (p) => {
+    const mintInfo = p.baseMint
+      ? await inspectSolanaAddress(p.baseMint)
+          .then((r) => (r.kind === "mint" ? r : null))
+          .catch(() => null)
+      : null;
+    const res = screenPool(p, mintInfo);
+    return { pool: p, res };
+  });
 
   checked.sort((a, b) => a.res.risk - b.res.risk);
 
   const brief: DailyBrief = {
     generatedAt: new Date().toISOString(),
-    endpoint: "/onchain/networks/solana/new_pools + Solana RPC",
+    endpoint: "/onchain/networks/solana/trending_pools + new_pools + Solana RPC",
     totalScreened: checked.length,
     counts: {
       pass: checked.filter((c) => c.res.status === "pass").length,
@@ -77,26 +102,17 @@ export async function GET(req: Request) {
       .map(({ pool, res }) => ({ name: pool.name, address: pool.address, why: res.hardFlags })),
   };
 
-  g.__latestBrief = brief;
+  await redis([
+    ["SET", "brief:latest", JSON.stringify(brief)],
+    ["LPUSH", "brief:history", JSON.stringify(brief)],
+    ["LTRIM", "brief:history", 0, 29],
+  ]);
 
-  const redisUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
-  const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
-  if (redisUrl && redisToken) {
-    try {
-      await fetch(`${redisUrl}/pipeline`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${redisToken}`, "Content-Type": "application/json" },
-        body: JSON.stringify([
-          ["SET", "brief:latest", JSON.stringify(brief)],
-          ["LPUSH", "brief:history", JSON.stringify(brief)],
-          ["LTRIM", "brief:history", 0, 13],
-        ]),
-        signal: AbortSignal.timeout(3000),
-      });
-    } catch {
-      // keep in-memory fallback
-    }
-  }
-
-  return Response.json({ ok: true, n: checked.length, counts: brief.counts, persisted: Boolean(redisUrl && redisToken) });
+  return Response.json({
+    ok: true,
+    persisted: true,
+    n: checked.length,
+    counts: brief.counts,
+    at: brief.generatedAt,
+  });
 }

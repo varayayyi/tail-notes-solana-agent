@@ -258,7 +258,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
       if (/Attempt to debit|insufficient|0x1/i.test(raw)) {
         setAnchorErr("Need free Devnet SOL (faucet.solana.com) to pay Devnet gas.");
       } else if (/devnet|chain|network|unsupported|not supported|blockhash/i.test(raw)) {
-        setAnchorErr(`${walletName} may not support Solana Devnet (OKX is Mainnet-only). Switch Phantom/Solflare/Backpack to Devnet.`);
+        setAnchorErr(`${walletName} may not support Solana Devnet; try Phantom or Solflare with Devnet enabled.`);
       } else if (/reject|cancel|denied/i.test(raw)) {
         setAnchorErr("Transaction cancelled in wallet.");
       } else {
@@ -315,7 +315,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
       </div>
       <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-rule px-6 py-3 font-mono text-[10.5px] text-ink-3 sm:px-8">
         {m.sources.length > 0 && <span className="flex items-center gap-1.5">{live ? <SourceBadge s="live" /> : <SourceBadge s="sample" />}</span>}
-        <span>{m.ledger.length} figures · all traced</span>
+        <span>{m.ledger.length} figures · {m.ledger.every((e) => Boolean(e.endpoint)) ? "all cited" : `${m.ledger.filter((e) => Boolean(e.endpoint)).length}/${m.ledger.length} cited`}</span>
         {txSig ? (
           <div className="flex flex-wrap items-center gap-2">
             <a

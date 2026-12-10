@@ -5,13 +5,19 @@ const plan = process.env.COINGECKO_API_PLAN === "pro" ? "pro" : "demo";
 const KEY = process.env.COINGECKO_API_KEY || "";
 const BASE = KEY && plan === "pro" ? "https://pro-api.coingecko.com/api/v3" : "https://api.coingecko.com/api/v3";
 
+export class UpstreamError extends Error {
+  constructor(public status: number) {
+    super(`CoinGecko ${status}`);
+  }
+}
+
 type CacheEntry = { at: number; data: unknown };
 const g = globalThis as unknown as { __cgCache?: Map<string, CacheEntry> };
 const cache = (g.__cgCache ??= new Map());
 
-export async function cg<T>(path: string, ttl = 60_000): Promise<T> {
+async function cgWithTime<T>(path: string, ttl = 60_000): Promise<{ data: T; at: number }> {
   const hit = cache.get(path);
-  if (hit && Date.now() - hit.at < ttl) return hit.data as T;
+  if (hit && Date.now() - hit.at < ttl) return { data: hit.data as T, at: hit.at };
   try {
     const headers: Record<string, string> = { accept: "application/json" };
     if (KEY) headers[plan === "pro" ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = KEY;
@@ -20,18 +26,24 @@ export async function cg<T>(path: string, ttl = 60_000): Promise<T> {
       await new Promise((r) => setTimeout(r, 2500)); // free tier: one polite retry
       res = await fetch(BASE + path, { headers, cache: "no-store", signal: AbortSignal.timeout(12_000) });
     }
-    if (!res.ok) throw new Error(`CoinGecko ${res.status}`);
+    if (!res.ok) throw new UpstreamError(res.status);
     const data = (await res.json()) as T;
     if (cache.size >= 200) {
       const oldest = cache.keys().next().value;
       if (oldest) cache.delete(oldest);
     }
-    cache.set(path, { at: Date.now(), data });
-    return data;
+    const at = Date.now();
+    cache.set(path, { at, data });
+    return { data, at };
   } catch (e) {
-    if (hit) return hit.data as T; // stale beats nothing
+    if (hit) return { data: hit.data as T, at: hit.at }; // stale beats nothing
     throw e;
   }
+}
+
+export async function cg<T>(path: string, ttl = 60_000): Promise<T> {
+  const { data } = await cgWithTime<T>(path, ttl);
+  return data;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -93,23 +105,24 @@ function buildCoinDetail(d: any, chartRaw: any): CoinDetail {
 export async function getCoin(id: string): Promise<Envelope<CoinDetail> | null> {
   const endpoint = `/coins/${id}`;
   try {
-    const d = await cg<any>(`/coins/${encodeURIComponent(id)}?localization=false&tickers=false&community_data=false&developer_data=false&sparkline=true`, 300_000);
-    const chartRaw = await cg<any>(`/coins/${encodeURIComponent(id)}/market_chart?vs_currency=usd&days=30&interval=daily`, 300_000);
-    return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: buildCoinDetail(d, chartRaw) };
-  } catch {
-    return null;
+    const { data: d, at } = await cgWithTime<any>(`/coins/${encodeURIComponent(id)}?localization=false&tickers=false&community_data=false&developer_data=false&sparkline=true`, 300_000);
+    const chartRaw = await cg<any>(`/coins/${encodeURIComponent(id)}/market_chart?vs_currency=usd&days=30&interval=daily`, 300_000).catch(() => ({ prices: [] }));
+    return { source: "live", fetchedAt: new Date(at).toISOString(), endpoint, data: buildCoinDetail(d, chartRaw) };
+  } catch (e) {
+    if (e instanceof UpstreamError && e.status === 404) return null;
+    throw e;
   }
 }
 
 export async function getCoinByContract(mint: string): Promise<Envelope<CoinDetail> | null> {
   const endpoint = `/coins/solana/contract/${mint}`;
   try {
-    const d = await cg<any>(`/coins/solana/contract/${encodeURIComponent(mint)}`, 300_000);
+    const { data: d, at } = await cgWithTime<any>(`/coins/solana/contract/${encodeURIComponent(mint)}`, 300_000);
     if (!d?.id) return null;
     const chartRaw = await cg<any>(`/coins/${encodeURIComponent(d.id)}/market_chart?vs_currency=usd&days=30&interval=daily`, 300_000).catch(() => ({ prices: [] }));
-    return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: buildCoinDetail(d, chartRaw) };
+    return { source: "live", fetchedAt: new Date(at).toISOString(), endpoint, data: buildCoinDetail(d, chartRaw) };
   } catch (e) {
-    if (e instanceof Error && e.message.includes("CoinGecko 404")) return null;
+    if (e instanceof UpstreamError && e.status === 404) return null;
     throw e;
   }
 }
