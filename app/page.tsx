@@ -33,6 +33,7 @@ export default function Home() {
   const [walletMenu, setWalletMenu] = useState<DetectedWallet[] | null>(null);
   const [drawer, setDrawer] = useState<"none" | "ledger" | "tape">("none");
   const endRef = useRef<HTMLDivElement>(null);
+  const pendingQuery = useRef<string | null>(null);
   const busy = turns.some((t) => t.running);
 
   useEffect(() => {
@@ -45,9 +46,14 @@ export default function Home() {
   const memos = turns.map((t) => t.memo).filter(Boolean) as Memo[];
   const activeMemo = memos.find((m) => m.id === activeId) ?? memos[memos.length - 1] ?? null;
 
-  const ask = useCallback(async (q: string) => {
+  const ask = useCallback(async (q: string, bypassGate = false) => {
     q = q.trim();
     if (!q || busy) return;
+    if (!connectedAddr && !bypassGate) {
+      pendingQuery.current = q;
+      setWalletMenu(getAvailableSolanaWallets());
+      return;
+    }
     const id = crypto.randomUUID();
     setInput("");
     setTurns((t) => [...t, { id, q, steps: [], memo: null, running: true }]);
@@ -74,7 +80,7 @@ export default function Home() {
       };
       setTurns((all) => all.map((t) => (t.id === id ? { ...t, memo: errMemo, running: false } : t)));
     }
-  }, [busy, coins]);
+  }, [busy, coins, connectedAddr]);
 
   useEffect(() => {
     // deep-link for demos: /?ask=Compare%20JUP%20vs%20RAY
@@ -177,10 +183,10 @@ export default function Home() {
 
           {/* composer */}
           <div className="shrink-0 border-t border-rule bg-paper/90 px-4 pb-3 pt-3 backdrop-blur sm:px-6">
-            <form onSubmit={(e) => { e.preventDefault(); ask(input); }} className="mx-auto flex max-w-[760px] items-center gap-2 rounded-2xl border border-ink/25 bg-card p-1.5 pl-4 shadow-[0_8px_24px_-14px_rgba(27,26,20,.4)] focus-within:border-ink">
+            <form onSubmit={(e) => { e.preventDefault(); if (!connectedAddr) { setWalletMenu(getAvailableSolanaWallets()); return; } ask(input); }} className="mx-auto flex max-w-[760px] items-center gap-2 rounded-2xl border border-ink/25 bg-card p-1.5 pl-4 shadow-[0_8px_24px_-14px_rgba(27,26,20,.4)] focus-within:border-ink">
               <span className="font-mono text-ember">›</span>
-              <input value={input} onChange={(e) => setInput(e.target.value)} disabled={busy} placeholder="Ask about a token — “Due diligence on BONK”, “Compare JUP vs RAY”…" className="min-w-0 flex-1 bg-transparent py-2 font-sans text-[15px] outline-none placeholder:text-ink-3" />
-              <button disabled={busy || !input.trim()} className="rounded-xl bg-ink px-4 py-2 font-sans text-[13px] font-medium text-paper transition enabled:hover:bg-ember disabled:opacity-35">{busy ? "Working…" : "Research"}</button>
+              <input value={input} onChange={(e) => setInput(e.target.value)} disabled={busy || !connectedAddr} placeholder={connectedAddr ? "Ask about a token — “Due diligence on BONK”, “Compare JUP vs RAY”…" : "Connect a Solana wallet first to start researching…"} className="min-w-0 flex-1 bg-transparent py-2 font-sans text-[15px] outline-none placeholder:text-ink-3" />
+              <button type={connectedAddr ? "submit" : "button"} onClick={!connectedAddr ? () => setWalletMenu(getAvailableSolanaWallets()) : undefined} disabled={busy || (!!connectedAddr && !input.trim())} className="rounded-xl bg-ink px-4 py-2 font-sans text-[13px] font-medium text-paper transition enabled:hover:bg-ember disabled:opacity-35 cursor-pointer">{!connectedAddr ? "Connect Wallet" : busy ? "Working…" : "Research"}</button>
             </form>
             <div className="mx-auto mt-2 flex max-w-[760px] flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-ink-3">
               <span>Powered by <a className="text-ink-2 underline decoration-dotted hover:text-ember" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">CoinGecko API</a>{updated && <> · tape updated {new Date(updated).toLocaleTimeString("en-GB")}</>}</span>
@@ -245,7 +251,9 @@ export default function Home() {
                         const resp = await w.provider.connect();
                         const addr = resp.publicKey.toString();
                         setConnectedAddr(addr);
-                        ask(`Audit wallet ${addr}`);
+                        const nextQ = pendingQuery.current;
+                        pendingQuery.current = null;
+                        ask(nextQ || `Audit wallet ${addr}`, true);
                       } catch { /* cancelled */ }
                     }}
                     className="flex w-full items-center justify-between rounded-xl border border-rule bg-paper px-3.5 py-2.5 text-left transition hover:border-ember cursor-pointer"
