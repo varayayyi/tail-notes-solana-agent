@@ -761,7 +761,7 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
           const { json, status } = await getJSON<Envelope<CoinDetail>>(`/api/coin/${encodeURIComponent(addr)}?by=contract`);
           contractStatus = status;
           const detail = json ? json.data.coin.symbol : status === 404 ? "unlisted — on-chain only" : "CoinGecko lookup failed — showing on-chain only";
-          return { v: json, ok: !!json, detail };
+          return { v: json, ok: !!json || status === 404, detail };
         }),
         fetchTokenPools(ctx, addr, shortAddr(addr)),
         fetchJupiterQuote(ctx, addr, mintEnv.data.decimals, shortAddr(addr)),
