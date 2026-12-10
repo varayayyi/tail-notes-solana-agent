@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Coin, DataSource, Envelope, Memo, Pool, Step } from "@/lib/types";
 import { runAgent } from "@/lib/agent";
-import { getAvailableSolanaWallets, setActiveSolanaProvider, type DetectedWallet } from "@/lib/wallet";
+import { getAvailableSolanaWallets, initWalletStandard, setActiveSolanaProvider, type DetectedWallet } from "@/lib/wallet";
 import { MemoView } from "@/components/Memo";
 import { FreshPools, Ledger, Steps, Tape } from "@/components/Side";
 
@@ -36,6 +36,7 @@ export default function Home() {
   const busy = turns.some((t) => t.running);
 
   useEffect(() => {
+    initWalletStandard();
     fetch("/api/markets").then((r) => r.json()).then((e: Envelope<Coin[]>) => { setCoins(e.data); setSrc(e.source); setUpdated(e.fetchedAt); }).finally(() => setLoading(false));
     fetch("/api/pools?kind=new").then((r) => r.json()).then((e: Envelope<Pool[]>) => { setPools(e.data); setPoolSrc(e.source); });
   }, []);
