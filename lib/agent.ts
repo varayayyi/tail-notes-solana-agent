@@ -803,8 +803,9 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
       const searched = await Promise.all(
         missingTerms.map((term) =>
           tick(ctx, "search-" + term, `Searching CoinGecko for ${term.toUpperCase()}`, `/search?query=${term}`, async () => {
-            const { json } = await getJSON<{ id: string; name: string; symbol: string }>(`/api/search?q=${encodeURIComponent(term)}`);
-            return { v: json, ok: !!json, detail: json ? `${json.symbol}` : "not found" };
+            const { json } = await getJSON<{ result?: { id: string; name: string; symbol: string } | null }>(`/api/search?q=${encodeURIComponent(term)}`);
+            const hit = json?.result ?? null;
+            return { v: hit, ok: !!hit, detail: hit ? `${hit.symbol}` : "not found" };
           })
         )
       );
