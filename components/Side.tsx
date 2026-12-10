@@ -126,6 +126,75 @@ export function FreshPools({ pools, source, loading }: { pools: Pool[]; source: 
   );
 }
 
+export type BriefResponse = {
+  available: boolean;
+  reason?: string;
+  brief?: {
+    generatedAt: string;
+    endpoint: string;
+    totalScreened: number;
+    counts: { pass: number; wait: number; fail: number };
+    picked: Array<{
+      name: string;
+      dex: string;
+      address: string;
+      liquidity: number;
+      vol24: number;
+      risk: number;
+      status: "pass" | "wait" | "fail";
+      flags: string[];
+    }>;
+    dropped: Array<{ name: string; address: string; why: string[] }>;
+  };
+};
+
+export function DailyBriefPanel({ data, loading }: { data: BriefResponse | null; loading: boolean }) {
+  if (loading) {
+    return (
+      <div className="space-y-2 px-4 pb-6">
+        {Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-14 animate-pulse rounded-lg bg-paper-2" />)}
+      </div>
+    );
+  }
+  if (!data?.available || !data.brief) {
+    return (
+      <div className="px-4 py-6">
+        <div className="rounded-xl border border-dashed border-rule bg-card p-4 font-sans text-[12.5px] leading-relaxed text-ink-2">
+          <div className="mb-1 font-mono text-[10px] uppercase tracking-wider text-ember">Autonomous Cron · 06:00 WIB</div>
+          {data?.reason || "No autonomous Daily Brief stored yet. Vercel Cron runs once daily at 23:00 UTC (06:00 WIB) with zero human input."}
+        </div>
+      </div>
+    );
+  }
+  const b = data.brief;
+  const wibTime = new Date(b.generatedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit" });
+  return (
+    <div className="space-y-3 px-3 pb-6">
+      <div className="rounded-xl border border-moss/30 bg-moss/10 px-3 py-2 font-mono text-[10px] text-moss">
+        Auto-generated {wibTime} WIB · no human input · {b.counts.pass} pass / {b.counts.wait} wait / {b.counts.fail} fail
+      </div>
+      {b.picked.map((p) => (
+        <a key={p.address} href={`https://www.geckoterminal.com/solana/pools/${p.address}`} target="_blank" rel="noreferrer" className="block rounded-lg border border-rule bg-card px-3 py-2 hover:border-ember">
+          <div className="flex items-center justify-between">
+            <span className="font-sans text-[13px] font-semibold">{p.name}</span>
+            <span className="font-mono text-[10px] uppercase text-ink-3">risk {p.risk}</span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-3 font-mono text-[11px] text-ink-2">
+            <span>liq {compact(p.liquidity)}</span>
+            <span>vol {compact(p.vol24)}</span>
+            <span className="ml-auto uppercase text-ink-3">{p.dex}</span>
+          </div>
+        </a>
+      ))}
+      {b.dropped.length > 0 && (
+        <div className="rounded-lg border border-dashed border-rule px-3 py-2 font-mono text-[10px] text-ink-3">
+          Dropped {b.dropped.length} pool(s): {b.dropped.slice(0, 3).map((d) => `${d.name} (${d.why[0]})`).join(" · ")}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Steps({ steps, running }: { steps: Step[]; running: boolean }) {
   const total = steps.reduce((a, s) => a + (s.ms ?? 0), 0);
   return (

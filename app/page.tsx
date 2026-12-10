@@ -5,7 +5,7 @@ import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 import type { Coin, DataSource, Envelope, Memo, Pool, Step } from "@/lib/types";
 import { runAgent } from "@/lib/agent";
 import { MemoView } from "@/components/Memo";
-import { FreshPools, Ledger, Steps, Tape } from "@/components/Side";
+import { DailyBriefPanel, FreshPools, Ledger, Steps, Tape, type BriefResponse } from "@/components/Side";
 
 type Turn = { id: string; q: string; steps: Step[]; memo: Memo | null; running: boolean };
 
@@ -27,7 +27,9 @@ export default function Home() {
   const [hot, setHot] = useState<string | null>(null);
   const [pinned, setPinned] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [tab, setTab] = useState<"ledger" | "pools">("pools");
+  const [tab, setTab] = useState<"ledger" | "pools" | "brief">("pools");
+  const [brief, setBrief] = useState<BriefResponse | null>(null);
+  const [briefLoading, setBriefLoading] = useState(true);
   const [updated, setUpdated] = useState<string | null>(null);
   const { publicKey, connected } = useWallet();
   const { setVisible } = useWalletModal();
@@ -40,6 +42,7 @@ export default function Home() {
   useEffect(() => {
     fetch("/api/markets").then((r) => r.json()).then((e: Envelope<Coin[]>) => { setCoins(e.data); setSrc(e.source); setUpdated(e.fetchedAt); }).finally(() => setLoading(false));
     fetch("/api/pools?kind=new").then((r) => r.json()).then((e: Envelope<Pool[]>) => { setPools(e.data); setPoolSrc(e.source); });
+    fetch("/api/brief").then((r) => r.json()).then((b: BriefResponse) => setBrief(b)).catch(() => {}).finally(() => setBriefLoading(false));
   }, []);
 
   const auto = useRef(false);
@@ -214,14 +217,14 @@ export default function Home() {
         {/* right: ledger / pools */}
         <aside className="hidden min-h-0 flex-col border-l border-rule bg-paper/50 xl:flex">
           <div className="flex shrink-0 items-center gap-1 border-b border-rule px-3 pt-3">
-            {(["ledger", "pools"] as const).map((k) => (
-              <button key={k} onClick={() => setTab(k)} className={"relative -mb-px rounded-t-lg border border-b-0 px-3.5 py-2 font-mono text-[10.5px] uppercase tracking-[0.14em] transition " + (tab === k ? "border-rule bg-paper text-ink" : "border-transparent text-ink-3 hover:text-ink")}>
-                {k === "ledger" ? <>Evidence ledger{activeMemo ? <span className="ml-1.5 rounded bg-ember px-1 text-paper">{activeMemo.ledger.length}</span> : null}</> : "Fresh pools"}
+            {(["ledger", "pools", "brief"] as const).map((k) => (
+              <button key={k} onClick={() => setTab(k)} className={"relative -mb-px rounded-t-lg border border-b-0 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.12em] transition " + (tab === k ? "border-rule bg-paper text-ink" : "border-transparent text-ink-3 hover:text-ink")}>
+                {k === "ledger" ? <>Evidence{activeMemo ? <span className="ml-1 rounded bg-ember px-1 text-paper">{activeMemo.ledger.length}</span> : null}</> : k === "pools" ? "Fresh pools" : "Daily brief"}
               </button>
             ))}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto pt-3">
-            {tab === "ledger" ? <Ledger entries={activeMemo?.ledger ?? []} hot={hot} pinned={pinned} setHot={setHot} /> : <FreshPools pools={pools} source={poolSrc} loading={!pools.length && !poolSrc} />}
+            {tab === "ledger" ? <Ledger entries={activeMemo?.ledger ?? []} hot={hot} pinned={pinned} setHot={setHot} /> : tab === "pools" ? <FreshPools pools={pools} source={poolSrc} loading={!pools.length && !poolSrc} /> : <DailyBriefPanel data={brief} loading={briefLoading} />}
           </div>
           <div className="shrink-0 border-t border-rule px-4 py-2.5 font-mono text-[10px] leading-relaxed text-ink-3">
             Market data & onchain pools via <a className="text-ink-2 underline decoration-dotted" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">CoinGecko API</a> · Solana network <span className="text-ink-2">solana</span>

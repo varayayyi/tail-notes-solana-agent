@@ -116,8 +116,10 @@ export async function getCoinByContract(mint: string): Promise<Envelope<CoinDeta
 
 function toPool(p: any): Pool {
   const a = p.attributes ?? {};
+  const rawBaseId = p.relationships?.base_token?.data?.id as string | undefined;
+  const baseMint = rawBaseId && rawBaseId.startsWith("solana_") ? rawBaseId.slice("solana_".length) : null;
   return {
-    address: a.address ?? p.id, name: a.name ?? "?", dex: p.relationships?.dex?.data?.id ?? "dex",
+    address: a.address ?? p.id, baseMint, name: a.name ?? "?", dex: p.relationships?.dex?.data?.id ?? "dex",
     priceUsd: Number(a.base_token_price_usd ?? 0), liquidity: Number(a.reserve_in_usd ?? 0),
     vol24: Number(a.volume_usd?.h24 ?? 0), chg1h: Number(a.price_change_percentage?.h1 ?? 0), chg24: Number(a.price_change_percentage?.h24 ?? 0),
     fdv: a.fdv_usd != null ? Number(a.fdv_usd) : null, createdAt: a.pool_created_at ?? new Date().toISOString(),

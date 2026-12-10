@@ -33,6 +33,7 @@ export type CoinDetail = {
 
 export type Pool = {
   address: string;
+  baseMint?: string | null;
   name: string;
   dex: string;
   priceUsd: number;

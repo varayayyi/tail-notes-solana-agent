@@ -1,6 +1,7 @@
 import type { Block, Coin, CoinDetail, DataSource, Envelope, Flag, LedgerEntry, Memo, Pool, PoolVerdict, Seg, Step } from "./types";
 import type { MintAudit, ProgramAudit, WalletAudit } from "./solana";
 import { verifyGroundedText } from "./grounding";
+import { screenPool, type MintScreenInput } from "./screen";
 import { compact, pct, shortAddr, timeAgo, usd } from "./format";
 
 /** Grounded Solana & CoinGecko AI research agent. Fetches live CoinGecko market/pool data,
@@ -167,9 +168,11 @@ function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]>
     const pAge = L.add("Deepest pool age", timeAgo(top.createdAt), `${pe.endpoint} · pool_created_at`, pe.fetchedAt, pe.source);
     blocks.push({ kind: "p", heading: "On-chain DEX pools", segs: [`Found ${pe.data.length} Solana DEX pool(s). Deepest is ${top.name} on ${top.dex} (created `, pAge, `) trading at `, pPrice, ` with `, pLiq, " liquidity and ", pVol, " 24h volume."] });
     if (top.liquidity < 25_000) { flags.push({ level: "high", text: ["Thin pool liquidity (", pLiq, ") — high slippage risk."] }); score -= 15; }
-  } else {
+  } else if (pe && pe.source === "live") {
     flags.push({ level: "info", text: ["No active Solana DEX pools returned by CoinGecko onchain API for this mint."] });
     score -= 5;
+  } else {
+    flags.push({ level: "info", text: ["CoinGecko pool data unavailable in this run — pool check skipped without score penalty."] });
   }
 
   if (jupEnv?.data) {
@@ -441,7 +444,7 @@ function buildMove(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, unive
   const sectorWide = Math.abs(rel) < 4 && Math.abs(c.chg24) >= 3;
   const dir = c.chg24 >= 0 ? "up" : "down";
   const flags: Flag[] = [
-    { level: "info", text: ["CoinGecko AI Coin Insights is not wired into this demo (Analyst key required); the explanation below is derived from price, peers, volume and pools only."] },
+    { level: "info", text: ["CoinGecko AI Coin Insights requires a CoinGecko Analyst plan (COINGECKO_API_PLAN=pro); the explanation below is derived from price, peers, volume and pools."] },
   ];
   if (turnover != null && turnover > 20) flags.push({ level: "med", text: ["Volume surged to ", E.turn, " of market cap — move is crowd-driven, not drift."] });
   if (P && Math.abs(P.top.chg1h) > 5) flags.push({ level: "med", text: ["Deepest pool shows a ", L.add(`${c.symbol} pool 1h change`, pct(P.top.chg1h), "/onchain/.../pools · price_change_percentage.h1", pe!.fetchedAt, pe!.source), " 1-hour move — action is still live."] });
@@ -489,37 +492,31 @@ function buildCompare(a: Envelope<CoinDetail>, b: Envelope<CoinDetail>): Memo {
   };
 }
 
-function screenPool(p: Pool): string[] {
-  const f: string[] = [];
-  const ageH = (Date.now() - new Date(p.createdAt).getTime()) / 3600e3;
-  if (p.liquidity < 25_000) f.push("Thin liquidity (<$25K)");
-  if (ageH < 2) f.push("Under 2h old");
-  if (p.liquidity > 0 && p.vol24 / p.liquidity > 20) f.push("Churn > 20× liquidity");
-  if (p.txns24 > 0 && p.txns24 < 300) f.push("Low activity (<300 txns)");
-  if (Math.abs(p.chg1h) > 25) f.push("Violent 1h move");
-  if (p.fdv && p.liquidity > 0 && p.fdv / p.liquidity > 100) f.push("FDV ≫ liquidity");
-  return f;
-}
-
-function buildScout(pe: Envelope<Pool[]>, isTrending = false): Memo {
+function buildScout(pe: Envelope<Pool[]>, isTrending = false, mintMap?: Map<string, MintScreenInput | null>): Memo {
   const L = new Ledger();
   const ep = isTrending ? "/onchain/networks/solana/trending_pools" : "/onchain/networks/solana/new_pools";
-  const verdicts: PoolVerdict[] = pe.data.map((p) => {
-    const flags = screenPool(p);
+  const scored = pe.data.map((p) => {
+    const mintInfo = p.baseMint && mintMap ? mintMap.get(p.baseMint) ?? null : null;
+    const res = screenPool(p, mintInfo);
     const ref = L.add(`${p.name} liquidity`, compact(p.liquidity), ep, pe.fetchedAt, pe.source, `https://www.geckoterminal.com/solana/pools/${p.address}`);
-    return { pool: p, flags, ref: ref.ref };
+    return { pool: p, flags: res.allFlags, ref: ref.ref, res };
   });
-  const passed = verdicts.filter((v) => v.flags.length === 0).length;
+  scored.sort((a, b) => a.res.risk - b.res.risk);
+  const verdicts: PoolVerdict[] = scored.map(({ pool, flags, ref }) => ({ pool, flags, ref }));
+  const passN = scored.filter((s) => s.res.status === "pass").length;
+  const waitN = scored.filter((s) => s.res.status === "wait").length;
+  const failN = scored.filter((s) => s.res.status === "fail").length;
   const nScr = L.add("Pools screened", String(verdicts.length), ep, pe.fetchedAt, pe.source);
-  const nPass = L.add("Pools passing all rules", String(passed), "derived · rule engine below", pe.fetchedAt, pe.source);
+  const nWait = L.add("Wait-list pools", String(waitN), "derived · <2h age or <300 txns", pe.fetchedAt, pe.source);
+  const nFail = L.add("Hard-failed pools", String(failN), "derived · live mint/freeze or >60% top10", pe.fetchedAt, pe.source);
   return {
-    id: crypto.randomUUID(), kind: "scout", title: isTrending ? "Trending-pool scout — Solana" : "New-pool scout — Solana", subtitle: "Screened against six risk rules",
-    verdict: { label: `${passed} of ${verdicts.length} clean`, tone: passed > 0 ? "warn" : "bad" },
+    id: crypto.randomUUID(), kind: "scout", title: isTrending ? "Trending-pool scout — Solana" : "New-pool scout — Solana", subtitle: "Ranked by risk score (on-chain + DEX rules)",
+    verdict: { label: `${passN} pass · ${waitN} wait · ${failN} fail`, tone: failN === verdicts.length ? "bad" : passN > 0 ? "good" : "warn" },
     blocks: [
-      { kind: "p", heading: "Brief", segs: ["Screened ", nScr, isTrending ? " trending Solana DEX pools; " : " freshly created Solana pools; ", nPass, " passed every rule. A flagged pool isn't a scam — it just needs a human look before size."] },
-      { kind: "pools", heading: "Screen results", pools: verdicts },
+      { kind: "p", heading: "Brief", segs: ["Screened ", nScr, isTrending ? " trending Solana DEX pools" : " freshly created Solana pools", " with on-chain authority checks: ", nWait, " need wait time (<2h / <300 txns) and ", nFail, " failed hard safety rules."] },
+      { kind: "pools", heading: "Screen results (lowest risk first)", pools: verdicts },
     ],
-    flags: [{ level: "info", text: ["Rules: liquidity ≥ $25K · age ≥ 2h · churn ≤ 20× liquidity · ≥ 300 txns · 1h move ≤ 25% · FDV ≤ 100× liquidity."] }],
+    flags: [{ level: "info", text: ["Hard fail: live mint/freeze authority or top-10 > 60% · Soft warn: liquidity < $25K, churn > 20×, 1h move > 25%, FDV > 100× · Wait: age < 2h or < 300 txns."] }],
     ledger: L.entries, charts: {}, sources: [pe.source],
   };
 }
@@ -791,7 +788,21 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
     if (!pe || pe.source === "sample") {
       return unavailableMemo(q, "CoinGecko onchain pool API was unavailable or rate-limited");
     }
-    return maybeAppendGemini(ctx, buildScout(pe, isTrendingPool), q);
+    const mints = Array.from(new Set(pe.data.slice(0, 8).map((p) => p.baseMint).filter((m): m is string => Boolean(m))));
+    const mintMap = new Map<string, MintScreenInput | null>();
+    if (mints.length > 0) {
+      await tick(ctx, "pool-mints", `Checking on-chain mint authority for top ${mints.length} pools`, "Solana RPC · getParsedAccountInfo", async () => {
+        const res = await Promise.all(
+          mints.map(async (m) => {
+            const { json } = await getJSON<Envelope<MintAudit>>(`/api/solana?address=${encodeURIComponent(m)}`);
+            return [m, json?.data?.kind === "mint" ? json.data : null] as const;
+          })
+        );
+        res.forEach(([m, info]) => mintMap.set(m, info));
+        return { v: res, ok: true, detail: `${res.filter(([, i]) => !!i).length} audited` };
+      });
+    }
+    return maybeAppendGemini(ctx, buildScout(pe, isTrendingPool, mintMap), q);
   }
 
   const coins: Array<{ id: string; name: string; symbol?: string }> = resolveCoins(q, ctx.universe);

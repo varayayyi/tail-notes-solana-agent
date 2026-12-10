@@ -15,7 +15,8 @@ Built for the **Long Tail: AI Agents with CoinGecko Data** track (Superteam Earn
   - `01 Due diligence`: Market snapshot, 30-day volatility & drawdown, dilution, Solana DEX liquidity, on-chain mint/freeze/holder security, and Jupiter 1 SOL swap quote.
   - `02 Why did it move?`: Compares 24h performance against Solana long-tail peers, volume turnover, and pool activity.
   - `03 Head to head`: Side-by-side comparison table and 30-day charts with every cell sourced.
-  - `04 New-pool scout` & `Trending-pool scout`: Screens freshly created (`createdAt` sorted) or trending Solana DEX pools against 6 quantitative risk rules.
+  - `04 New-pool scout` & `Trending-pool scout`: Screens freshly created (`createdAt` sorted) or trending Solana DEX pools against on-chain mint/freeze authority + liquidity/activity rules (`pass` / `wait` / `fail`, ranked by risk).
+- **Autonomous Daily Brief (`/api/cron/brief` & `Daily brief` tab):** Runs automatically once daily at **06:00 WIB (23:00 UTC)** via Vercel Cron with zero human input, screening the newest Solana pools on-chain and persisting the top picks & dropped rugs to Upstash Redis (`brief:latest`). *(Vercel Hobby cron limit is 1×/day.)*
 - **Direct SPL Mint, Program & Wallet Audits:** Paste any SPL token mint (even unlisted on CoinGecko) for direct on-chain security + DEX pool + Jupiter quote inspection, automatically detects executable Solana program accounts (`executable=true`), or optionally click **Connect Wallet** (`@solana/wallet-adapter-react`: Phantom, Solflare, Backpack + Wallet Standard) for USD-enriched wallet holdings. All research & **Try demo** work without connecting a wallet.
 - **Devnet Audit Anchor & Verification:** Computes a deterministic canonical SHA-256 hash of the Evidence Ledger, verdict, kind, and title (excluding AI-synthesized prose), records it on **Solana Devnet** via the Solana Memo Program, and lets anyone click **Verify Anchor** / **Verify sig** to check the on-chain hash against the current memo, or click **Export JSON** to download the exact canonical string (`sha256sum <file>` matches the `sha256=` value in the Devnet memo transaction).
 - **Grounded AI Synthesis (`/api/llm`):** Uses **Gemini 3.5 Flash Lite** with post-generation numeric, unit, multiplier, and direction verification against the cited `[E#]` ledger entry plus advice-language filtering (`lib/grounding.ts`), and per-IP rate limiting. Sentences without numbers or advice words are not semantically verified.
@@ -59,7 +60,7 @@ git clone https://github.com/varayayyi/tail-notes-solana-agent.git
 cd tail-notes-solana-agent
 npm install
 cp .env.example .env.local   # add keys above (never commit .env.local)
-npm test                     # runs 10 grounding verifier unit tests
+npm test                     # runs 14 unit tests (grounding, canonical SHA-256, screenPool)
 npm run dev                  # opens at http://localhost:3001
 ```
 

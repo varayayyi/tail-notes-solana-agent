@@ -1,3 +1,5 @@
+import { isValidSolanaAddress } from "@/lib/solana";
+
 export const dynamic = "force-dynamic";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -6,20 +8,25 @@ const ONE_SOL_LAMPORTS = 1_000_000_000;
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const outputMint = searchParams.get("mint")?.trim() || "";
-  const decimals = Number(searchParams.get("decimals") || "6");
+  const rawDecimals = Number(searchParams.get("decimals") || "6");
+  const decimals = Number.isInteger(rawDecimals) && rawDecimals >= 0 && rawDecimals <= 18 ? rawDecimals : 6;
 
-  if (!outputMint || outputMint === SOL_MINT) {
-    return Response.json({ error: "Valid non-SOL output mint required" }, { status: 400 });
+  if (!outputMint || outputMint === SOL_MINT || !isValidSolanaAddress(outputMint)) {
+    return Response.json({ error: "Valid non-SOL base58 output mint required" }, { status: 400 });
   }
 
+  const jupKey = process.env.JUPITER_API_KEY?.trim();
+  const headers: Record<string, string> = jupKey ? { "x-api-key": jupKey } : {};
   const urls = [
+    ...(jupKey
+      ? [`https://api.jup.ag/swap/v2/order?inputMint=${SOL_MINT}&outputMint=${encodeURIComponent(outputMint)}&amount=${ONE_SOL_LAMPORTS}&slippageBps=50`]
+      : []),
     `https://lite-api.jup.ag/swap/v1/quote?inputMint=${SOL_MINT}&outputMint=${encodeURIComponent(outputMint)}&amount=${ONE_SOL_LAMPORTS}&slippageBps=50`,
-    `https://quote-api.jup.ag/v6/quote?inputMint=${SOL_MINT}&outputMint=${encodeURIComponent(outputMint)}&amount=${ONE_SOL_LAMPORTS}&slippageBps=50`,
   ];
 
   for (const url of urls) {
     try {
-      const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(6000) });
+      const res = await fetch(url, { headers, cache: "no-store", signal: AbortSignal.timeout(6000) });
       if (!res.ok) continue;
       const q = (await res.json()) as {
         outAmount?: string;
@@ -40,10 +47,10 @@ export async function GET(req: Request) {
       let roundTripLossPct: number | null = null;
       let sellable = false;
       try {
-        const sellUrl = url.includes("lite-api.jup.ag")
-          ? `https://lite-api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(outputMint)}&outputMint=${SOL_MINT}&amount=${encodeURIComponent(q.outAmount)}&slippageBps=50`
-          : `https://quote-api.jup.ag/v6/quote?inputMint=${encodeURIComponent(outputMint)}&outputMint=${SOL_MINT}&amount=${encodeURIComponent(q.outAmount)}&slippageBps=50`;
-        const sellRes = await fetch(sellUrl, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+        const sellUrl = url.includes("api.jup.ag")
+          ? `https://api.jup.ag/swap/v2/order?inputMint=${encodeURIComponent(outputMint)}&outputMint=${SOL_MINT}&amount=${encodeURIComponent(q.outAmount)}&slippageBps=50`
+          : `https://lite-api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(outputMint)}&outputMint=${SOL_MINT}&amount=${encodeURIComponent(q.outAmount)}&slippageBps=50`;
+        const sellRes = await fetch(sellUrl, { headers, cache: "no-store", signal: AbortSignal.timeout(5000) });
         if (sellRes.ok) {
           const sq = (await sellRes.json()) as { outAmount?: string };
           if (sq.outAmount && Number(sq.outAmount) > 0) {
