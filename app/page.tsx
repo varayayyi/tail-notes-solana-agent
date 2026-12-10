@@ -113,64 +113,12 @@ export default function Home() {
         <div className="ml-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={() => ask("Audit wallet 445vSGRMaDPKXykvDb4E7D5Q2HKqpK1B74AXvsi2yLZs")}
-            className="hidden rounded-full border border-rule bg-paper px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ink-2 hover:border-ink hover:text-ink transition-colors cursor-pointer md:inline"
+            onClick={() => setWalletMenu(getAvailableSolanaWallets())}
+            title={connectedAddr ? `Connected: ${connectedAddr}` : "Connect a Solana wallet (read-only)"}
+            className={"rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors cursor-pointer " + (connectedAddr ? "border-moss/40 bg-moss/10 text-moss" : "border-ink/20 bg-card text-ink hover:border-ember hover:text-ember")}
           >
-            Try sample wallet
+            {connectedAddr ? `● ${connectedAddr.slice(0, 4)}…${connectedAddr.slice(-4)}` : "Connect Wallet"}
           </button>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={async () => {
-                const wallets = getAvailableSolanaWallets();
-                if (wallets.length === 0) {
-                  setPhantomHint("Install a Solana wallet (Phantom, Solflare, Backpack, OKX)");
-                  setTimeout(() => setPhantomHint(null), 4000);
-                  return;
-                }
-                if (wallets.length > 1) {
-                  setWalletMenu((cur) => (cur ? null : wallets));
-                  return;
-                }
-                try {
-                  setActiveSolanaProvider(wallets[0].provider);
-                  const resp = await wallets[0].provider.connect();
-                  const addr = resp.publicKey.toString();
-                  setConnectedAddr(addr);
-                  ask(`Audit wallet ${addr}`);
-                } catch { /* cancelled */ }
-              }}
-              title={connectedAddr ? `Connected: ${connectedAddr} (click to switch/re-audit)` : "Connect Solana wallet (Phantom, Solflare, Backpack, OKX — read-only)"}
-              className={"rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors cursor-pointer " + (connectedAddr ? "border-moss/40 bg-moss/10 text-moss" : "border-ink/20 bg-card text-ink hover:border-ember hover:text-ember")}
-            >
-              {connectedAddr ? `● ${connectedAddr.slice(0, 4)}…${connectedAddr.slice(-4)}` : "Connect Wallet"}
-            </button>
-            {walletMenu && (
-              <div className="absolute right-0 top-full z-50 mt-1.5 w-44 rounded-xl border border-rule bg-card p-1.5 shadow-xl">
-                <div className="px-2 py-1 font-mono text-[9.5px] uppercase tracking-wider text-ink-3">Select wallet</div>
-                {walletMenu.map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    onClick={async () => {
-                      setWalletMenu(null);
-                      try {
-                        setActiveSolanaProvider(w.provider);
-                        const resp = await w.provider.connect();
-                        const addr = resp.publicKey.toString();
-                        setConnectedAddr(addr);
-                        ask(`Audit wallet ${addr}`);
-                      } catch { /* cancelled */ }
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-mono text-[11px] text-ink hover:bg-paper cursor-pointer"
-                  >
-                    <span>{w.name}</span>
-                    <span className="text-ember">→</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
           {phantomHint && <span className="font-mono text-[10px] text-brick">{phantomHint}</span>}
           <span title="Grounded AI agent combining Solana Mainnet-Beta RPC, CoinGecko API, and Gemini 3.5 Flash Lite synthesis." className="hidden rounded-full border border-ember/40 bg-ember/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-ember sm:inline">Solana · AI Agent</span>
           <span className={"flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider " + (anySample ? "border-gold/40 bg-gold/10 text-gold" : "border-moss/30 bg-moss/10 text-moss")}>
@@ -262,6 +210,59 @@ export default function Home() {
           </div>
         </aside>
       </div>
+
+      {walletMenu && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-ink/40 p-4 backdrop-blur-[2px]" onClick={() => setWalletMenu(null)}>
+          <div className="w-full max-w-[380px] rounded-2xl border border-rule bg-card p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-rule pb-3">
+              <div>
+                <div className="font-serif text-[20px] font-semibold">Connect Solana Wallet</div>
+                <div className="font-mono text-[10px] uppercase tracking-wider text-ink-3">Wallet Standard · Devnet & Mainnet</div>
+              </div>
+              <button type="button" onClick={() => setWalletMenu(null)} className="rounded-lg border border-rule bg-paper px-2 py-1 font-mono text-[10px] text-ink-2 hover:text-ink cursor-pointer">ESC</button>
+            </div>
+
+            {connectedAddr && (
+              <div className="mt-3 flex items-center justify-between rounded-xl border border-moss/30 bg-moss/10 px-3 py-2 font-mono text-[11px] text-moss">
+                <span>Connected: {connectedAddr.slice(0, 6)}…{connectedAddr.slice(-6)}</span>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => { setWalletMenu(null); ask(`Audit wallet ${connectedAddr}`); }} className="underline cursor-pointer">Audit</button>
+                  <button type="button" onClick={() => { setConnectedAddr(null); setActiveSolanaProvider(null); setWalletMenu(null); }} className="text-brick underline cursor-pointer">Disconnect</button>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-4 space-y-2">
+              {walletMenu.length > 0 ? (
+                walletMenu.map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={async () => {
+                      setWalletMenu(null);
+                      try {
+                        setActiveSolanaProvider(w.provider);
+                        const resp = await w.provider.connect();
+                        const addr = resp.publicKey.toString();
+                        setConnectedAddr(addr);
+                        ask(`Audit wallet ${addr}`);
+                      } catch { /* cancelled */ }
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl border border-rule bg-paper px-3.5 py-2.5 text-left transition hover:border-ember cursor-pointer"
+                  >
+                    <span className="font-sans text-[14px] font-medium text-ink">{w.name}</span>
+                    <span className="rounded-full bg-moss/10 px-2 py-0.5 font-mono text-[10px] uppercase text-moss">Detected →</span>
+                  </button>
+                ))
+              ) : (
+                <div className="rounded-xl border border-dashed border-rule bg-paper p-4 text-center font-sans text-[13px] text-ink-2">
+                  No Solana wallet extension detected in this browser. Install Phantom, Solflare, Backpack, or OKX Wallet to connect.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {drawer !== "none" && (
         <div className="fixed inset-0 z-50 flex justify-end bg-ink/35 backdrop-blur-[1px] xl:hidden" onClick={() => setDrawer("none")}>
