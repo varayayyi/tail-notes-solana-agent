@@ -2,7 +2,7 @@
 
 Built for the **Long Tail: AI Agents with CoinGecko Data** track (Superteam Earn × CoinGecko API).
 
-- **Live Demo:** `<Add Vercel URL after deployment>`
+- **Live Demo:** https://tail-notes-solana-agent.vercel.app
 - **Demo Video (≤ 3 min):** `<Add YouTube / Loom / X link>`
 - **Repository:** https://github.com/varayayyi/tail-notes-solana-agent
 
