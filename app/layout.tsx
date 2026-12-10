@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Fraunces, Inter, JetBrains_Mono } from "next/font/google";
+import { SolanaProviders } from "@/components/SolanaProviders";
 import "./globals.css";
 
 const serif = Fraunces({ subsets: ["latin"], variable: "--f-serif", axes: ["opsz"] });
@@ -14,7 +15,9 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${serif.variable} ${sans.variable} ${mono.variable}`}>
-      <body>{children}</body>
+      <body>
+        <SolanaProviders>{children}</SolanaProviders>
+      </body>
     </html>
   );
 }

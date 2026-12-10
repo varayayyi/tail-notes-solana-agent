@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { Buffer } from "buffer";
 import { Connection, PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { useWallet } from "@solana/wallet-adapter-react";
+import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 
 if (typeof globalThis !== "undefined") {
   (globalThis as unknown as { Buffer?: typeof Buffer }).Buffer = Buffer;
@@ -9,7 +11,6 @@ if (typeof globalThis !== "undefined") {
 import type { Block, DataSource, Flag, LedgerEntry, Memo, Seg } from "@/lib/types";
 import { buildCanonicalString } from "@/lib/canonical";
 import { compact, pct, timeAgo } from "@/lib/format";
-import { getPhantomProvider } from "@/lib/wallet";
 import { AreaChart } from "./Chart";
 
 const MEMO_PROGRAM_ID = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
@@ -172,6 +173,8 @@ export function FlagList({ flags, m, h }: { flags: Flag[]; m: Memo; h: Hot }) {
 }
 
 export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: boolean; onFocus: () => void }) {
+  const { publicKey, sendTransaction, wallet } = useWallet();
+  const { setVisible } = useWalletModal();
   const live = m.sources.length > 0 && m.sources.every((s) => s === "live");
   const [anchoring, setAnchoring] = useState(false);
   const [txSig, setTxSig] = useState<string | null>(null);
@@ -218,9 +221,9 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
   }
 
   async function handleAnchorDevnet() {
-    const sol = getPhantomProvider();
-    if (!sol || typeof sol.signAndSendTransaction !== "function") {
-      setAnchorErr("Install Phantom wallet (Devnet) to anchor audit proof on-chain.");
+    if (!publicKey) {
+      setAnchorErr("Connect a Solana wallet (Devnet enabled) to anchor proof on-chain.");
+      setVisible(true);
       return;
     }
 
@@ -228,8 +231,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
     setAnchorErr(null);
 
     try {
-      const { publicKey } = await sol.connect();
-      const payer = new PublicKey(publicKey.toString());
+      const payer = publicKey;
       const conn = new Connection("https://api.devnet.solana.com", "confirmed");
 
       const fullHash = await computeCanonicalHash();
@@ -247,12 +249,21 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
         instructions: [ix],
       }).compileToV0Message();
       const tx = new VersionedTransaction(messageV0);
-      const { signature } = await sol.signAndSendTransaction(tx);
+      const signature = await sendTransaction(tx, conn);
       await conn.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
       setTxSig(signature);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Transaction cancelled or insufficient Devnet SOL.";
-      setAnchorErr(msg.includes("Attempt to debit") ? "Need free Devnet SOL (faucet.solana.com) for gas." : msg);
+      const raw = err instanceof Error ? err.message : "";
+      const walletName = wallet?.adapter?.name ?? "This wallet";
+      if (/Attempt to debit|insufficient|0x1/i.test(raw)) {
+        setAnchorErr("Need free Devnet SOL (faucet.solana.com) to pay Devnet gas.");
+      } else if (/devnet|chain|network|unsupported|not supported|blockhash/i.test(raw)) {
+        setAnchorErr(`${walletName} may not support Solana Devnet (OKX is Mainnet-only). Switch Phantom/Solflare/Backpack to Devnet.`);
+      } else if (/reject|cancel|denied/i.test(raw)) {
+        setAnchorErr("Transaction cancelled in wallet.");
+      } else {
+        setAnchorErr(`${walletName} could not submit on Solana Devnet. Use Phantom/Solflare/Backpack on Devnet or verify an existing tx.`);
+      }
     } finally {
       setAnchoring(false);
     }
@@ -387,7 +398,14 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
             )}
           </span>
         )}
-        {anchorErr && <span className="text-brick">{anchorErr}</span>}
+        {anchorErr && (
+          <span className="inline-flex flex-wrap items-center gap-2 text-brick">
+            <span>{anchorErr}</span>
+            <a href="https://explorer.solana.com/?cluster=devnet" target="_blank" rel="noreferrer" className="underline hover:text-ember">
+              Devnet Explorer ↗
+            </a>
+          </span>
+        )}
         <span className="ml-auto">Powered by CoinGecko API · Solana RPC · not financial advice</span>
       </footer>
     </article>

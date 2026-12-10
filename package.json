@@ -9,6 +9,11 @@
     "test": "node --experimental-strip-types --test lib/grounding.test.mjs"
   },
   "dependencies": {
+    "@solana/wallet-adapter-base": "^0.9.28",
+    "@solana/wallet-adapter-phantom": "^0.9.30",
+    "@solana/wallet-adapter-react": "^0.15.40",
+    "@solana/wallet-adapter-react-ui": "^0.9.40",
+    "@solana/wallet-adapter-solflare": "^0.6.34",
     "@solana/web3.js": "^3.2.1",
     "buffer": "^6.0.3",
     "next": "^16.5.0",
