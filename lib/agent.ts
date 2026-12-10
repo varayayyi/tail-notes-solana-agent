@@ -794,7 +794,25 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
     return maybeAppendGemini(ctx, buildScout(pe, isTrendingPool), q);
   }
 
-  const coins = resolveCoins(q, ctx.universe);
+  const coins: Array<{ id: string; name: string; symbol?: string }> = resolveCoins(q, ctx.universe);
+  if (kind === "compare" && coins.length < 2) {
+    const missingTerms = candidateWords(q)
+      .filter((w) => !coins.some((c) => c.symbol?.toLowerCase() === w || c.id === w || c.name.toLowerCase() === w))
+      .slice(0, 2 - coins.length);
+    if (missingTerms.length > 0) {
+      const searched = await Promise.all(
+        missingTerms.map((term) =>
+          tick(ctx, "search-" + term, `Searching CoinGecko for ${term.toUpperCase()}`, `/search?query=${term}`, async () => {
+            const { json } = await getJSON<{ id: string; name: string; symbol: string }>(`/api/search?q=${encodeURIComponent(term)}`);
+            return { v: json, ok: !!json, detail: json ? `${json.symbol}` : "not found" };
+          })
+        )
+      );
+      for (const hit of searched) {
+        if (hit && !coins.some((c) => c.id === hit.id)) coins.push(hit);
+      }
+    }
+  }
   if (coins.length === 0) return buildFreeformMemo(ctx, q, kind);
 
   if (kind === "compare" && coins.length >= 2) {
