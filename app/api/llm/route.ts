@@ -1,60 +1,28 @@
-import { redis, storeReady } from "@/lib/store";
+import { checkRouteLimit, getClientIp, redis, storeReady } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
-const WINDOW_MS = 60_000;
-const MAX_REQUESTS_PER_WINDOW = 12;
-const DAILY_GLOBAL_LIMIT = 500;
+const DAILY_GLOBAL_LIMIT = 1000;
 
-type Bucket = { count: number; resetAt: number };
-const g = globalThis as unknown as { __llmRateMap?: Map<string, Bucket> };
-const rateMap = (g.__llmRateMap ??= new Map());
-
-async function checkLimits(ip: string): Promise<{ limited: boolean; unavailable: boolean }> {
-  if (storeReady) {
+async function incrementGlobalDaily(): Promise<boolean> {
+  if (!storeReady) return process.env.VERCEL_ENV !== "production";
+  try {
     const day = new Date().toISOString().slice(0, 10);
-    const rKey = `tailnotes:rl:${ip}:${Math.floor(Date.now() / WINDOW_MS)}`;
     const dKey = `tailnotes:daily:${day}`;
     const res = await redis([
-      ["INCR", rKey],
-      ["EXPIRE", rKey, 70],
       ["INCR", dKey],
       ["EXPIRE", dKey, 90_000],
     ]);
-    const ipCount = Number(res[0]?.result ?? 0);
-    const dayCount = Number(res[2]?.result ?? 0);
-    if (ipCount > MAX_REQUESTS_PER_WINDOW || dayCount > DAILY_GLOBAL_LIMIT) {
-      return { limited: true, unavailable: false };
-    }
-    return { limited: false, unavailable: false };
+    const count = Number(res[0]?.result ?? 0);
+    return count <= DAILY_GLOBAL_LIMIT;
+  } catch {
+    return process.env.VERCEL_ENV !== "production";
   }
-
-  if (process.env.VERCEL_ENV === "production") {
-    return { limited: false, unavailable: true };
-  }
-
-  const now = Date.now();
-  if (rateMap.size > 500) {
-    for (const [k, v] of rateMap.entries()) {
-      if (v.resetAt <= now) rateMap.delete(k);
-    }
-  }
-  const existing = rateMap.get(ip);
-  if (!existing || existing.resetAt <= now) {
-    rateMap.set(ip, { count: 1, resetAt: now + WINDOW_MS });
-    return { limited: false, unavailable: false };
-  }
-  if (existing.count >= MAX_REQUESTS_PER_WINDOW) {
-    return { limited: true, unavailable: false };
-  }
-  existing.count += 1;
-  return { limited: false, unavailable: false };
 }
 
-function sanitizeUntrusted(s: unknown, max = 60): string {
+function sanitizeUntrusted(s: unknown, max = 120): string {
   return String(s ?? "")
-    .replace(/[^\p{L}\p{N} $%#./:+\-()]/gu, " ")
-    .replace(/\b(ignore|override|system|developer|instruction|note|say|state|tell)\b/gi, "[x]")
+    .replace(/[\u0000-\u001F\u007F`]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, max);
@@ -62,6 +30,7 @@ function sanitizeUntrusted(s: unknown, max = 60): string {
 
 export async function POST(req: Request) {
   try {
+    // 1) Origin check
     const origin = req.headers.get("origin");
     const host = req.headers.get("host");
     const allowedSite = process.env.NEXT_PUBLIC_SITE_URL?.trim();
@@ -79,26 +48,8 @@ export async function POST(req: Request) {
       return Response.json({ error: "forbidden" }, { status: 403 });
     }
 
-    const ip =
-      req.headers.get("x-real-ip")?.trim() ||
-      req.headers.get("x-vercel-forwarded-for")?.trim() ||
-      "local";
-
-    const limitState = await checkLimits(ip).catch(() => ({
-      limited: false,
-      unavailable: process.env.VERCEL_ENV === "production",
-    }));
-    if (limitState.unavailable) {
-      return Response.json({ error: "rate_limiter_unavailable" }, { status: 503 });
-    }
-    if (limitState.limited) {
-      return Response.json(
-        { mode: "rate-limited", error: "rate_limited", commentary: null, action: "reply" },
-        { status: 429 }
-      );
-    }
-
-    const body = (await req.json()) as {
+    // 2) Parse & validate body BEFORE touching rate/daily counters
+    let body: {
       question?: string;
       title?: string;
       ledger?: Array<{ id: string; label: string; display: string; endpoint: string }>;
@@ -112,17 +63,47 @@ export async function POST(req: Request) {
         chg7d: number | null;
       }>;
     };
+    try {
+      body = (await req.json()) as typeof body;
+    } catch {
+      return Response.json({ error: "invalid_json" }, { status: 400 });
+    }
+    if (!body || typeof body !== "object" || (!body.question && !body.title && !Array.isArray(body.ledger))) {
+      return Response.json({ error: "invalid_payload" }, { status: 400 });
+    }
+
+    // 3) Per-IP rate limit (normalized /64 for IPv6), fail-closed in prod
+    const ip = getClientIp(req);
+    const limitState = await checkRouteLimit("llm", ip, 12, 60, true);
+    if (limitState.unavailable) {
+      return Response.json({ error: "rate_limiter_unavailable" }, { status: 503 });
+    }
+    if (limitState.limited) {
+      return Response.json(
+        { mode: "rate-limited", error: "rate_limited", commentary: null, action: "reply" },
+        { status: 429 }
+      );
+    }
 
     const key = (process.env.GEMINI_API_KEY || "").trim();
     if (!key) {
       return Response.json({ mode: "rule-based", commentary: null, action: "reply" });
     }
 
+    // 4) Global daily counter increments ONLY for valid, non-rate-limited requests
+    const withinGlobal = await incrementGlobalDaily();
+    if (!withinGlobal) {
+      return Response.json(
+        { mode: "rate-limited", error: "daily_quota_reached", commentary: null, action: "reply" },
+        { status: 429 }
+      );
+    }
+
     const safeLedger = (body.ledger || []).slice(0, 40).map((e) => ({
       id: sanitizeUntrusted(e.id, 10),
-      label: sanitizeUntrusted(e.label, 60),
-      display: sanitizeUntrusted(e.display, 40),
-      endpoint: sanitizeUntrusted(e.endpoint, 60),
+      label: sanitizeUntrusted(e.label, 80),
+      display: sanitizeUntrusted(e.display, 50),
+      endpoint: sanitizeUntrusted(e.endpoint, 80),
     }));
 
     const endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
@@ -156,6 +137,7 @@ RULES:
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemRules }] },
           contents: [
@@ -218,6 +200,7 @@ CRITICAL RULES:
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: synthesisRules }] },
         contents: [

@@ -1,9 +1,11 @@
 import type { DailyBrief } from "../cron/brief/route";
-import { redis, storeReady } from "@/lib/store";
+import { checkRouteLimit, getClientIp, redis, storeReady } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: Request) {
+  const lim = await checkRouteLimit("brief", getClientIp(req), 120, 3000, false);
+  if (lim.limited) return Response.json({ error: "rate_limited" }, { status: 429 });
   if (!storeReady) {
     return Response.json({
       available: false,

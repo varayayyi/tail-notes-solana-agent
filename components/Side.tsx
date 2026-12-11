@@ -131,11 +131,13 @@ export type BriefResponse = {
   reason?: string;
   history?: Array<{
     generatedAt: string;
+    trigger?: "cron" | "manual";
     totalScreened: number;
     counts: { pass: number; wait: number; fail: number };
   }>;
   brief?: {
     generatedAt: string;
+    trigger?: "cron" | "manual";
     endpoint: string;
     totalScreened: number;
     counts: { pass: number; wait: number; fail: number };
@@ -174,16 +176,22 @@ export function DailyBriefPanel({ data, loading }: { data: BriefResponse | null;
   const b = data.brief;
   const wibTime = new Date(b.generatedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit" });
   const hist = data.history ?? [];
+  const triggerLabel = b.trigger === "cron" ? "no human input (cron)" : "manual run";
   return (
     <div className="space-y-3 px-3 pb-6">
       <div className="rounded-xl border border-moss/30 bg-moss/10 px-3 py-2 font-mono text-[10px] text-moss">
-        Auto-generated {wibTime} WIB · no human input · {b.counts.pass} pass / {b.counts.wait} wait / {b.counts.fail} fail
+        Generated {wibTime} WIB · {triggerLabel} · {b.counts.pass} pass / {b.counts.wait} wait / {b.counts.fail} fail
       </div>
+      {b.picked.length === 0 && (
+        <div className="rounded-lg border border-dashed border-rule px-3 py-2 font-mono text-[10.5px] text-ink-2">
+          All {b.totalScreened} screened pools hit hard safety flags in this run.
+        </div>
+      )}
       {b.picked.map((p) => (
         <a key={p.address} href={`https://www.geckoterminal.com/solana/pools/${p.address}`} target="_blank" rel="noreferrer" className="block rounded-lg border border-rule bg-card px-3 py-2 hover:border-ember">
           <div className="flex items-center justify-between">
             <span className="font-sans text-[13px] font-semibold">{p.name}</span>
-            <span className="font-mono text-[10px] uppercase text-ink-3">risk {p.risk}</span>
+            <span className="font-mono text-[10px] uppercase text-ink-3">{p.status} · risk {p.risk}</span>
           </div>
           <div className="mt-0.5 flex items-center gap-3 font-mono text-[11px] text-ink-2">
             <span>liq {compact(p.liquidity)}</span>
@@ -199,11 +207,11 @@ export function DailyBriefPanel({ data, loading }: { data: BriefResponse | null;
       )}
       {hist.length > 1 && (
         <div className="rounded-lg border border-rule bg-card/60 px-3 py-2">
-          <div className="mb-1.5 font-mono text-[9.5px] uppercase tracking-wider text-ink-3">Recent autonomous runs ({hist.length})</div>
+          <div className="mb-1.5 font-mono text-[9.5px] uppercase tracking-wider text-ink-3">Recent runs ({hist.length})</div>
           <ul className="space-y-1 font-mono text-[10px] text-ink-2">
             {hist.slice(0, 7).map((h, i) => (
               <li key={`${h.generatedAt}-${i}`} className="flex items-center justify-between">
-                <span>{new Date(h.generatedAt).toLocaleString("en-GB", { timeZone: "Asia/Jakarta", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })} WIB</span>
+                <span>{new Date(h.generatedAt).toLocaleString("en-GB", { timeZone: "Asia/Jakarta", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })} WIB · {h.trigger ?? "manual"}</span>
                 <span>{h.counts.pass}p / {h.counts.wait}w / {h.counts.fail}f</span>
               </li>
             ))}

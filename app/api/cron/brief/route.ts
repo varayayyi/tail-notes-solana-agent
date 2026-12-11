@@ -1,13 +1,16 @@
 import { getPools, getTopTokenHolders, isProPlan } from "@/lib/cg";
 import { inspectSolanaAddress } from "@/lib/solana";
-import { screenPool } from "@/lib/screen";
+import { screenPool, selectBriefPools } from "@/lib/screen";
 import { redis, storeReady } from "@/lib/store";
+import type { Pool } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 export type DailyBrief = {
   generatedAt: string;
+  trigger: "cron" | "manual";
+  source: "live";
   endpoint: string;
   totalScreened: number;
   counts: { pass: number; wait: number; fail: number };
@@ -51,20 +54,17 @@ export async function GET(req: Request) {
     return Response.json({ error: "store_not_configured" }, { status: 503 });
   }
 
-  const [gradEnv, newEnv] = await Promise.all([getPools("graduated"), getPools("new")]);
-  const merged = [...gradEnv.data, ...newEnv.data];
-  const seen = new Set<string>();
-  const uniquePools = merged.filter((p) => {
-    if (seen.has(p.address)) return false;
-    seen.add(p.address);
-    return true;
-  });
+  const ua = (req.headers.get("user-agent") || "").toLowerCase();
+  const trigger: "cron" | "manual" =
+    ua.includes("vercel-cron") || req.headers.has("x-vercel-cron") ? "cron" : "manual";
 
-  if (uniquePools.length === 0) {
-    return Response.json({ ok: false, error: "pool_data_unavailable" }, { status: 502 });
+  const [gradEnv, newEnv] = await Promise.all([getPools("graduated"), getPools("new")]);
+  const { pools: top, endpoints } = selectBriefPools(gradEnv, newEnv);
+
+  if (top.length === 0) {
+    return Response.json({ ok: false, error: "live_pool_data_unavailable" }, { status: 502 });
   }
 
-  const top = uniquePools.slice(0, 12);
   const checked = await mapLimit(top, 4, async (p) => {
     const mintInfo = p.baseMint
       ? await inspectSolanaAddress(p.baseMint)
@@ -72,8 +72,11 @@ export async function GET(req: Request) {
           .catch(() => null)
       : null;
     if (mintInfo && isProPlan && p.baseMint) {
-      const proHolders = await getTopTokenHolders(p.baseMint);
-      if (proHolders) mintInfo.top10HolderPct = proHolders.top10Pct;
+      const proHolders = await getTopTokenHolders(p.baseMint, [p.address]);
+      if (proHolders) {
+        mintInfo.top10HolderPct = proHolders.top10Pct;
+        mintInfo.largeUnlabeledPct = proHolders.largeUnlabeledPct;
+      }
     }
     const res = screenPool(p, mintInfo);
     return { pool: p, res };
@@ -81,16 +84,22 @@ export async function GET(req: Request) {
 
   checked.sort((a, b) => a.res.risk - b.res.risk);
 
+  const nonFailed = checked.filter((c) => c.res.hardFlags.length === 0);
+  const failed = checked.filter((c) => c.res.hardFlags.length > 0);
+  const pickedSource = nonFailed.length > 0 ? nonFailed.slice(0, 5) : [];
+
   const brief: DailyBrief = {
     generatedAt: new Date().toISOString(),
-    endpoint: "/onchain/networks/solana/trending_pools + new_pools + Solana RPC",
+    trigger,
+    source: "live",
+    endpoint: `${endpoints.join(" + ")} + ${isProPlan ? "CoinGecko top_holders + " : ""}Solana RPC`,
     totalScreened: checked.length,
     counts: {
       pass: checked.filter((c) => c.res.status === "pass").length,
       wait: checked.filter((c) => c.res.status === "wait").length,
       fail: checked.filter((c) => c.res.status === "fail").length,
     },
-    picked: checked.slice(0, 5).map(({ pool, res }) => ({
+    picked: pickedSource.map(({ pool, res }) => ({
       name: pool.name,
       dex: pool.dex,
       address: pool.address,
@@ -101,9 +110,11 @@ export async function GET(req: Request) {
       status: res.status,
       flags: res.allFlags,
     })),
-    dropped: checked
-      .filter((c) => c.res.hardFlags.length > 0)
-      .map(({ pool, res }) => ({ name: pool.name, address: pool.address, why: res.hardFlags })),
+    dropped: failed.map(({ pool, res }) => ({
+      name: pool.name,
+      address: pool.address,
+      why: res.hardFlags,
+    })),
   };
 
   await redis([
@@ -115,6 +126,7 @@ export async function GET(req: Request) {
   return Response.json({
     ok: true,
     persisted: true,
+    trigger,
     n: checked.length,
     counts: brief.counts,
     at: brief.generatedAt,

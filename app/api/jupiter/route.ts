@@ -1,4 +1,5 @@
 import { isValidSolanaAddress } from "@/lib/solana";
+import { checkRouteLimit, getClientIp } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -6,6 +7,8 @@ const SOL_MINT = "So11111111111111111111111111111111111111112";
 const ONE_SOL_LAMPORTS = 1_000_000_000;
 
 export async function GET(req: Request) {
+  const lim = await checkRouteLimit("jupiter", getClientIp(req), 90, 1500, false);
+  if (lim.limited) return Response.json({ error: "rate_limited" }, { status: 429 });
   const { searchParams } = new URL(req.url);
   const outputMint = searchParams.get("mint")?.trim() || "";
   const decimalsParam = searchParams.get("decimals");

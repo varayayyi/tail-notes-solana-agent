@@ -1,23 +1,40 @@
+import { NextResponse } from "next/server";
 import { inspectSolanaAddress, isValidSolanaAddress } from "@/lib/solana";
-import { getTopTokenHolders, getWalletTokenPrices, isProPlan } from "@/lib/cg";
+import { getPools, getTopTokenHolders, getWalletTokenPrices, isProPlan } from "@/lib/cg";
+import { checkRouteLimit, getClientIp } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const address = searchParams.get("address")?.trim() || "";
+  const poolHint = searchParams.get("pool")?.trim() || "";
 
   if (!address || !isValidSolanaAddress(address)) {
-    return Response.json({ error: "Invalid Solana address" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid Solana address" }, { status: 400 });
+  }
+
+  const ip = getClientIp(req);
+  const lim = await checkRouteLimit("solana", ip, 90, 1500, false);
+  if (lim.limited) {
+    return NextResponse.json({ error: "rate_limited" }, { status: 429 });
   }
 
   try {
     const data = await inspectSolanaAddress(address);
     if (data.kind === "mint") {
       if (isProPlan) {
-        const proHolders = await getTopTokenHolders(address);
+        const tokenPools = await getPools("token", address).catch(() => null);
+        const poolAddrs = [
+          ...(poolHint && isValidSolanaAddress(poolHint) ? [poolHint] : []),
+          ...(tokenPools?.source === "live" ? tokenPools.data.map((p) => p.address) : []),
+        ];
+        const proHolders = await getTopTokenHolders(address, poolAddrs);
         if (proHolders) {
           data.top10HolderPct = proHolders.top10Pct;
+          data.top10RawPct = proHolders.top10RawPct;
+          data.largeUnlabeledPct = proHolders.largeUnlabeledPct;
+          data.excludedHolders = proHolders.excluded;
           data.largestHolders = proHolders.holders.map((h) => ({
             address: h.address,
             owner: h.label ?? undefined,
@@ -56,16 +73,14 @@ export async function GET(req: Request) {
       data.totalUsd = totalUsd;
     }
 
-    return Response.json({
+    return NextResponse.json({
       source: "live",
       fetchedAt: new Date().toISOString(),
       endpoint: `Solana Mainnet-Beta RPC (${data.kind})`,
       data,
     });
   } catch (err) {
-    return Response.json(
-      { error: err instanceof Error ? err.message : "Solana RPC lookup failed" },
-      { status: 500 }
-    );
+    console.error("[api/solana] lookup failed:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ error: "Solana lookup failed" }, { status: 500 });
   }
 }

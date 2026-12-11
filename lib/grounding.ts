@@ -10,22 +10,31 @@ export type ParsedNum = {
 const HOMO: Record<string, string> = {
   А: "A", В: "B", Е: "E", К: "K", М: "M", Н: "H", О: "O", Р: "P", С: "C", Т: "T", Х: "X",
   а: "a", е: "e", о: "o", р: "p", с: "c", у: "y", х: "x",
+  Α: "A", Β: "B", Ε: "E", Ζ: "Z", Η: "H", Ι: "I", Κ: "K", Μ: "M", Ν: "N", Ο: "O", Ρ: "P", Τ: "T", Υ: "Y", Χ: "X",
+  α: "a", ε: "e", ι: "i", κ: "k", μ: "m", ν: "v", ο: "o", ρ: "p", τ: "t", χ: "x",
 };
+
+const ARAB_INDIC_RE = /[\u0660-\u0669\u06F0-\u06F9]/g;
 
 export function normalizeText(s: string): string {
   return s
     .normalize("NFKC")
-    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
-    .replace(/[АВЕКМНОРСТХаеорсух]/g, (c) => HOMO[c] ?? c);
+    .replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, "")
+    .replace(/\u2212|\u2013/g, "-")
+    .replace(ARAB_INDIC_RE, (ch) => {
+      const code = ch.charCodeAt(0);
+      return String(code >= 0x06f0 ? code - 0x06f0 : code - 0x0660);
+    })
+    .replace(/[АВЕКМНОРСТХаеорсухΑΒΕΖΗΙΚΜΝΟΡΤΥΧαεικμνορτχ]/g, (c) => HOMO[c] ?? c);
 }
 
 const UP_WORDS = /\b(up|rose|rise|rising|gained|gain|surged|surge|jumped|jump|climbed|climb|higher|added|rallied|rally|increase|increased|naik|menguat|melonjak|hijau|green)\b/i;
-const DOWN_WORDS = /\b(down|fell|fall|falling|dropped|drop|lost|lose|declined|decline|slid|slide|lower|shed|sank|plunged|decrease|decreased|turun|melemah|anjlok|merah|red|in\s+the\s+red)\b/i;
+const DOWN_WORDS = /\b(down|fell|fall|falling|dropped|drop|lost|lose|declined|decline|slid|slide|slipped|lower|shed|sank|plunged|decrease|decreased|below|under|turun|melemah|anjlok|merah|red|in\s+the\s+red)\b/i;
 const ADVICE_WORDS = /\b(buy(?!\s+volume)|beli|sell(?!\s+volume)|jual\s+sekarang|purchase|accumulate|grab(?:bing)?\s+(?:a\s+)?bag|entry\s+point|load\s+up|ape\s+(?:in|into)|go\s+long|go\s+short|hodl|dyor|should|harus|sebaiknya|guaranteed|pasti|safe\s+to|best\s+token|to\s+the\s+moon|moon|terbang|triple|double|\d+x|financial\s+advice|all\s+in)\b/i;
-const CLAIM_WORDS = /\b(team|tim|dev(?:eloper)?s?|insider|whale|paus|dump\w*|offload\w*|rug\w*|scam|penipuan|honeypot|audit\w*|partnership|kemitraan|unlock\w*|exploit\w*|hack\w*|listed\s+on|listing|smart\s+money|distribut\w*|menjual|membuang|jual|top\s+wallets|control\s+most|ignore\s+previous)\b/i;
-const CURRENCY_HINT = /\b(usd|dollars?|price|harga|market\s*cap|mcap|kapitalisasi|volume|liquidity|fdv)\b/i;
+const CLAIM_WORDS = /\b(teams?|dev(?:eloper)?s?|insiders?|whales?|dump\w*|offload\w*|rug(?:s|ged|ging|pull)?|scam(?:mer)?s?|penipuan|honeypot|partnership|kemitraan|unlock\w*|exploit(?:ed|s)?|hack(?:ed|s)?|listed\s+on|delist(?:ed|ing)?|listing|smart\s+money|distribut\w*|menjual|membuang|jual|top\s+wallets|control\s+most|ignore\s+previous)\b/i;
+const CURRENCY_HINT = /\b(usd|dollars?|price|harga|market\s*cap|mcap|kapitalisasi|volume|liquidity|fdv|percent|persen)\b/i;
 const WRITTEN_NUM_WORDS = /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion)\b/i;
-const AUTH_RE = /\b(?:mint|freeze)\s+(?:authority|otoritas)|otoritas\s+(?:mint|freeze)/i;
+const AUTH_RE = /\b(?:mint|freeze)[-\s]+(?:authority|otoritas)|otoritas\s+(?:mint|freeze)|\bmint\s+key\b|\bminting\s+rights?\b|\bsupply\s+is\s+immutable\b|\bcan\s+(?:still\s+)?(?:print|mint)\s+(?:new|more)\b/i;
 
 const KIND_RULES: ReadonlyArray<readonly [RegExp, RegExp]> = [
   [/market\s*cap|mcap|kapitalisasi/i, /market cap/i],
@@ -94,6 +103,18 @@ function inferDirectionSign(sentence: string, index: number, matchLen: number): 
   return 0;
 }
 
+function sentenceClaimsAuthorityActive(s: string): boolean | null {
+  if (/\b(?:not\s+true\s+that|tidak\s+benar\s+bahwa)\b/i.test(s)) return null;
+  if (/\b(?:not\s+(?:be\s+)?(?:active|enabled|live|aktif)|no\s+mint\s+key|immutable|renounced|revoked|disabled|dicabut)\b/i.test(s) &&
+      !/\bnot\s+(?:been\s+)?(?:renounced|revoked|disabled|dicabut)\b/i.test(s)) {
+    return false;
+  }
+  if (/\b(?:active|enabled|live|aktif|masih|not\s+(?:been\s+)?(?:renounced|revoked|disabled|dicabut)|belum|remains?\s+in|stay\s+with|can\s+(?:still\s+)?(?:print|mint))\b/i.test(s)) {
+    return true;
+  }
+  return null;
+}
+
 export function verifyGroundedText(
   text: string,
   ledger: Pick<LedgerEntry, "id" | "display" | "label">[],
@@ -131,19 +152,19 @@ export function verifyGroundedText(
 
     const withoutCites = trimmed.replace(/\[E\d+(?:\s*,\s*E\d+)*\]/g, "");
     const stripped = withoutCites
-      .replace(/\b\d+(?:\.\d+)?\s*(?:hours?|hrs?|hr|h|days?|d|weeks?|w|months?|mo|mins?|min|years?|yrs?|y)\b/gi, "");
+      .replace(/\btop[-\s]+10\b/gi, "top-ten")
+      .replace(/\b\d+(?:\.\d+)?[-\s]*(?:hours?|hrs?|hr|h|days?|d|weeks?|w|months?|mo|mins?|min|years?|yrs?|y)\b/gi, "");
 
-    // Reject unverified qualitative/risk/entity claims (never trust label text as proof)
     if (CLAIM_WORDS.test(stripped)) continue;
 
     // Authority status check (even without citation)
     if (AUTH_RE.test(stripped)) {
       const subjectRe = /freeze/i.test(stripped) ? /freeze authority/i : /mint authority/i;
       const entry = ledger.find((e) => subjectRe.test(e.label));
-      if (!entry || !refIds.includes(entry.id)) continue;
-      const saysOn = /\b(active|enabled|live|aktif|masih|not\s+(?:been\s+)?(?:renounced|revoked|disabled)|belum|remains?\s+in)\b/i.test(stripped);
+      const claimedActive = sentenceClaimsAuthorityActive(stripped);
+      if (!entry || !refIds.includes(entry.id) || claimedActive === null) continue;
       const isOn = /\b(ACTIVE|ENABLED|LIVE)\b/i.test(entry.display);
-      if (saysOn !== isOn) continue;
+      if (claimedActive !== isOn) continue;
     }
 
     // Enum conflict check for any cited enum entry
@@ -151,13 +172,16 @@ export function verifyGroundedText(
     for (const id of refIds) {
       const e = enumLedger.get(id);
       if (!e) continue;
-      const claimsActive = /\b(active|enabled|live|aktif|masih|not\s+(?:been\s+)?(?:renounced|revoked|disabled)|belum)\b/i.test(stripped);
-      const claimsRenounced = /\b(renounced|revoked|disabled|none|nonaktif)\b/i.test(stripped) && !/\bnot\s+(?:been\s+)?(?:renounced|revoked|disabled)\b/i.test(stripped);
-      if (claimsActive && /\b(RENOUNCED|REVOKED|DISABLED|NONE)\b/i.test(e.display)) {
+      const claimedActive = sentenceClaimsAuthorityActive(stripped);
+      if (claimedActive === null && /\bnot\s+true|tidak\s+benar\b/i.test(stripped)) {
         enumConflict = true;
         break;
       }
-      if (claimsRenounced && /\b(ACTIVE|ENABLED|LIVE)\b/i.test(e.display)) {
+      if (claimedActive === true && /\b(RENOUNCED|REVOKED|DISABLED|NONE)\b/i.test(e.display)) {
+        enumConflict = true;
+        break;
+      }
+      if (claimedActive === false && /\b(ACTIVE|ENABLED|LIVE)\b/i.test(e.display)) {
         enumConflict = true;
         break;
       }
@@ -165,7 +189,7 @@ export function verifyGroundedText(
     if (enumConflict) continue;
 
     const matches = Array.from(
-      stripped.matchAll(/[-+]?\$?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand|million|billion|trillion)|[KMBTkmbt]|%)?/gi)
+      stripped.matchAll(/(?<![a-zA-Z0-9])[-+]?\$?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand|million|billion|trillion)|[KMBTkmbt]|%)?/gi)
     );
 
     if (matches.length === 0 && WRITTEN_NUM_WORDS.test(stripped) && CURRENCY_HINT.test(stripped)) {
@@ -176,13 +200,16 @@ export function verifyGroundedText(
       continue;
     }
 
-    // When citations exist, verify cited entry labels match the metric mentioned in the sentence
+    const requiredLabelPatterns: RegExp[] = [];
     if (refIds.length > 0) {
       let labelMismatch = false;
       for (const [inText, inLabel] of KIND_RULES) {
-        if (inText.test(withoutCites) && !refIds.some((id) => inLabel.test(byId.get(id)?.label ?? ""))) {
-          labelMismatch = true;
-          break;
+        if (inText.test(withoutCites)) {
+          requiredLabelPatterns.push(inLabel);
+          if (!refIds.some((id) => inLabel.test(byId.get(id)?.label ?? ""))) {
+            labelMismatch = true;
+            break;
+          }
         }
       }
       if (labelMismatch) continue;
@@ -209,7 +236,11 @@ export function verifyGroundedText(
 
       const matched = pool.some((target) => {
         const allowNoUsd = sentenceHasCurrencyHint || CURRENCY_HINT.test(target.label);
-        return numsMatch(p, target.num, allowNoUsd, target.tol);
+        if (!numsMatch(p, target.num, allowNoUsd, target.tol)) return false;
+        if (requiredLabelPatterns.length > 0) {
+          return requiredLabelPatterns.some((re) => re.test(target.label));
+        }
+        return true;
       });
       if (!matched) {
         ok = false;

@@ -136,7 +136,13 @@ function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]>
   const eSupply = L.add("On-chain total supply", m.supply.toLocaleString("en-US", { maximumFractionDigits: 2 }), `${ep} · supply`, at, "live", `https://solscan.io/token/${m.mint}`);
   const mintAuth = L.add("Mint authority", m.mintAuthority ? "ACTIVE" : "RENOUNCED", `${ep} · mintAuthority`, at, "live", `https://solscan.io/token/${m.mint}`);
   const freezeAuth = L.add("Freeze authority", m.freezeAuthority ? "ACTIVE" : "DISABLED", `${ep} · freezeAuthority`, at, "live", `https://solscan.io/token/${m.mint}`);
-  const top10 = m.top10HolderPct !== null ? L.add("Top-10 holder share", `${m.top10HolderPct.toFixed(1)}%`, `${ep} · getTokenLargestAccounts`, at, "live", `https://solscan.io/token/${m.mint}`) : null;
+  const holderEp = m.holdersSource === "coingecko-pro"
+    ? `/onchain/networks/solana/tokens/${m.mint}/top_holders`
+    : `${ep} · getTokenLargestAccounts`;
+  const top10 = m.top10HolderPct !== null ? L.add("Top-10 holder share (excl. LP/burn)", `${m.top10HolderPct.toFixed(1)}%`, holderEp, at, "live", `https://solscan.io/token/${m.mint}`) : null;
+  if (m.excludedHolders && m.excludedHolders.length > 0) {
+    L.add("Excluded LP/pool/burn accounts", String(m.excludedHolders.length), `${holderEp} · excluded`, at, "live");
+  }
 
   const flags: Flag[] = [];
   let score = 70;
@@ -145,7 +151,8 @@ function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]>
 
   if (m.freezeAuthority) { flags.push({ level: "med", text: ["On-chain freeze authority is ", freezeAuth, "."] }); score -= 12; }
   score -= applyToken2022Checks(m, flags);
-  if (top10 && m.top10HolderPct && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply (excluding burn addresses)."] }); score -= 10; }
+  if (top10 && m.top10HolderPct !== null && m.top10HolderPct > 50) { flags.push({ level: "med", text: ["Top 10 non-LP holders own ", top10, " of supply."] }); score -= 10; }
+  if (m.largeUnlabeledPct && m.largeUnlabeledPct > 30) { flags.push({ level: "med", text: [`Single unlabeled holder holds ${m.largeUnlabeledPct.toFixed(1)}% of supply.`] }); score -= 6; }
 
   const blocks: Block[] = [
     {
@@ -396,20 +403,28 @@ function buildDD(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, solMint
 
     if (m.freezeAuthority) { flags.push({ level: "med", text: ["On-chain freeze authority is ", freezeAuth, "."] }); score -= 10; }
     score -= applyToken2022Checks(m, flags);
+    if (m.excludedHolders && m.excludedHolders.length > 0) {
+      L.add(`${c.symbol} excluded LP/pool accounts`, String(m.excludedHolders.length), `${holderEndpoint} · excluded`, solMintEnv.fetchedAt, solMintEnv.source);
+    }
     if (m.top10HolderPct === null) {
-      flags.push({ level: "info", text: ["Top-10 holder share is ", top10, " (Solana RPC largest-accounts query rate-limited or omitted)."] });
+      flags.push({ level: "info", text: ["Top-10 holder share is ", top10, " (largest-accounts query unavailable or rate-limited)."] });
     } else if (m.top10HolderPct > 50) {
-      flags.push({ level: "med", text: ["Top 10 accounts hold ", top10, " of supply (excluding burn addresses)."] });
+      flags.push({ level: "med", text: ["Top 10 non-LP holders own ", top10, " of supply."] });
       score -= 8;
     }
+    if (m.largeUnlabeledPct && m.largeUnlabeledPct > 30) {
+      flags.push({ level: "med", text: [`Single unlabeled holder holds ${m.largeUnlabeledPct.toFixed(1)}% of supply.`] });
+      score -= 6;
+    }
 
+    const holderSourceLabel = m.holdersSource === "coingecko-pro" ? "CoinGecko top_holders (excl. LP/burn)" : "Solana RPC non-burn accounts";
     blocks.push({
       kind: "p",
       heading: "Solana on-chain security",
       segs: [
         `Solana RPC check for ${m.tokenProgram} mint ${shortAddr(m.mint)}: mint authority is `, mintAuth,
         ", freeze authority is ", freezeAuth,
-        ...(top10 ? [", and top-10 non-burn accounts hold ", top10, " of supply."] : ["."]),
+        ...(top10 ? [`, and top-10 (${holderSourceLabel}) hold `, top10, " of supply."] : ["."]),
       ],
     });
   }
@@ -440,15 +455,26 @@ function buildDD(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, solMint
 
 type InsightsEnvelope = {
   available: boolean;
+  unavailable?: boolean;
+  error?: string;
   endpoint?: string;
   fetchedAt?: string;
   items?: Array<{ title: string; description: string; postedAt: string }>;
+  olderItems?: Array<{ title: string; description: string; postedAt: string }>;
 };
 
-async function fetchCoinInsights(ctx: Ctx, coinId: string): Promise<InsightsEnvelope | null> {
+async function fetchCoinInsights(ctx: Ctx, coinId: string, symbol?: string, name?: string): Promise<InsightsEnvelope | null> {
   return tick(ctx, "insights-" + coinId, `Pulling CoinGecko Pro Insights for ${coinId}`, `/insights?coin_id=${coinId}`, async () => {
-    const { json } = await getJSON<InsightsEnvelope>(`/api/insights?coinId=${encodeURIComponent(coinId)}`);
-    return { v: json, ok: true, detail: json?.available && json.items?.length ? `${json.items.length} insight(s)` : "none" };
+    const qs = new URLSearchParams({ coinId });
+    if (symbol) qs.set("symbol", symbol);
+    if (name) qs.set("name", name);
+    const { json } = await getJSON<InsightsEnvelope>(`/api/insights?${qs.toString()}`);
+    const detail = json?.unavailable
+      ? "unavailable"
+      : json?.items?.length
+      ? `${json.items.length} recent (<=72h)`
+      : "none in 72h";
+    return { v: json, ok: !json?.unavailable, detail };
   });
 }
 
@@ -467,10 +493,13 @@ function buildMove(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, unive
   void med7;
   const sectorWide = Math.abs(rel) < 4 && Math.abs(c.chg24) >= 3;
   const dir = c.chg24 >= 0 ? "up" : "down";
-  const hasInsights = Boolean(insightsEnv?.available && insightsEnv.items && insightsEnv.items.length > 0);
-  const flags: Flag[] = hasInsights
+  const recentInsights = insightsEnv?.items ?? [];
+  const hasRecent = recentInsights.length > 0;
+  const flags: Flag[] = insightsEnv?.unavailable
+    ? [{ level: "info", text: ["CoinGecko Coin Insights API was temporarily unavailable; attribution below uses price, peers, volume and pools."] }]
+    : hasRecent
     ? []
-    : [{ level: "info", text: ["No recent CoinGecko Coin Insights published for this token; attribution below is derived from price, peers, volume and pools."] }];
+    : [{ level: "info", text: ["No recent CoinGecko Coin Insights published in the last 72h for this token; attribution below uses price, peers, volume and pools."] }];
   if (turnover != null && turnover > 20) flags.push({ level: "med", text: ["Volume surged to ", E.turn, " of market cap — move is crowd-driven, not drift."] });
   if (P && Math.abs(P.top.chg1h) > 5) flags.push({ level: "med", text: ["Deepest pool shows a ", L.add(`${c.symbol} pool 1h change`, pct(P.top.chg1h), "/onchain/.../pools · price_change_percentage.h1", pe!.fetchedAt, pe!.source), " 1-hour move — action is still live."] });
 
@@ -480,20 +509,29 @@ function buildMove(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, unive
     { kind: "p", heading: "Idiosyncratic or sector-wide?", segs: [`Median Solana long-tail peer moved `, eMed, `, so ${c.symbol} is `, eRel, ` versus the pack — `, sectorWide ? "mostly a sector move." : Math.abs(rel) >= 8 ? "a token-specific move." : "partly token-specific, partly sector beta."] },
     { kind: "p", heading: "Participation", segs: [E.vol, " traded, ", E.turn, " of market cap. ", turnover != null && turnover > 20 ? "That is elevated participation: the move had real flow behind it." : "That is ordinary participation: the move may not have conviction."] },
   ];
-  if (hasInsights && insightsEnv?.items) {
-    const topInsight = insightsEnv.items[0];
+  if (hasRecent) {
+    const topInsight = recentInsights[0];
+    const dateStr = topInsight.postedAt ? topInsight.postedAt.slice(0, 10) : "recent";
     const eIns = L.add(
-      `${c.symbol} CoinGecko insight`,
-      topInsight.title.slice(0, 60),
-      insightsEnv.endpoint ?? `/insights?coin_id=${c.id}`,
-      insightsEnv.fetchedAt ?? env.fetchedAt,
+      `${c.symbol} recent insight (${dateStr})`,
+      `${recentInsights.length} insight(s) <=72h`,
+      insightsEnv?.endpoint ?? `/insights?coin_id=${c.id}`,
+      insightsEnv?.fetchedAt ?? env.fetchedAt,
       "live"
     );
-    const summary = topInsight.description ? ` — ${topInsight.description.slice(0, 220)}` : "";
+    const summary = topInsight.description ? ` — ${topInsight.description.slice(0, 200)}` : "";
+    blocks.push({
+      kind: "p",
+      heading: `CoinGecko Pro Insights (context, ${dateStr})`,
+      segs: ["Context (not necessarily causal) · ", eIns, `: ${topInsight.title}`, summary],
+    });
+  } else if (insightsEnv?.olderItems && insightsEnv.olderItems.length > 0) {
+    const old = insightsEnv.olderItems[0];
+    const oldDate = old.postedAt ? old.postedAt.slice(0, 10) : "older";
     blocks.push({
       kind: "p",
       heading: "CoinGecko Pro Insights",
-      segs: ["Latest CoinGecko insight: ", eIns, summary],
+      segs: [`No recent insight in the last 72h. Latest background item is from ${oldDate}: “${old.title}”.`],
     });
   }
   if (P) blocks.push({ kind: "p", heading: "Onchain check", segs: [`On Solana, `, P.name, " leads with ", P.liq, " liquidity and ", P.vol, " in 24h volume."] });
@@ -708,7 +746,7 @@ async function buildFreeformMemo(ctx: Ctx, q: string, kind: Memo["kind"]): Promi
         const [pe, solMintEnv, insightsEnv] = await Promise.all([
           fetchTokenPools(ctx, env.data.mint, env.data.coin.symbol),
           env.data.mint ? fetchSolanaAudit(ctx, env.data.mint, `Checking ${env.data.coin.symbol} mint & holders on Solana`) : Promise.resolve(null),
-          kind === "move" ? fetchCoinInsights(ctx, env.data.coin.id) : Promise.resolve(null),
+          kind === "move" ? fetchCoinInsights(ctx, env.data.coin.id, env.data.coin.symbol, env.data.coin.name) : Promise.resolve(null),
         ]);
         if (kind === "move") return maybeAppendGemini(ctx, buildMove(env, pe, ctx.universe, insightsEnv), q);
         const mintAudit = solMintEnv?.data?.kind === "mint" ? (solMintEnv as Envelope<MintAudit>) : null;
@@ -869,12 +907,17 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
         if (liqFiltered.length >= 3) poolList = liqFiltered;
       }
     }
-    const mints = Array.from(new Set(poolList.map((p) => p.baseMint).filter((m): m is string => Boolean(m))));
+    const poolByMint = new Map<string, string>();
+    for (const p of poolList) {
+      if (p.baseMint && !poolByMint.has(p.baseMint)) poolByMint.set(p.baseMint, p.address);
+    }
+    const mints = Array.from(poolByMint.keys());
     const mintMap = new Map<string, MintScreenInput | null>();
     if (mints.length > 0) {
-      await tick(ctx, "pool-mints", `Checking on-chain mint authority for ${mints.length} pools`, "Solana RPC · getParsedAccountInfo", async () => {
+      await tick(ctx, "pool-mints", `Checking on-chain mint authority for ${mints.length} pools`, "Solana RPC + CoinGecko top_holders", async () => {
         const res = await mapLimit(mints, 4, async (m) => {
-          const { json } = await getJSON<Envelope<MintAudit>>(`/api/solana?address=${encodeURIComponent(m)}`);
+          const poolAddr = poolByMint.get(m) ?? "";
+          const { json } = await getJSON<Envelope<MintAudit>>(`/api/solana?address=${encodeURIComponent(m)}&pool=${encodeURIComponent(poolAddr)}`);
           return [m, json?.data?.kind === "mint" ? json.data : null] as const;
         });
         res.forEach(([m, info]) => mintMap.set(m, info));
@@ -925,7 +968,7 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
     env.data.mint
       ? fetchSolanaAudit(ctx, env.data.mint, `Checking ${env.data.coin.symbol} mint & holders on Solana`)
       : Promise.resolve(null),
-    kind === "move" ? fetchCoinInsights(ctx, env.data.coin.id) : Promise.resolve(null),
+    kind === "move" ? fetchCoinInsights(ctx, env.data.coin.id, env.data.coin.symbol, env.data.coin.name) : Promise.resolve(null),
   ]);
   if (kind === "move") {
     return maybeAppendGemini(ctx, buildMove(env, pe, ctx.universe, insightsEnv), q);

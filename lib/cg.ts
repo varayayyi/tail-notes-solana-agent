@@ -1,5 +1,8 @@
 import type { Coin, CoinDetail, DataSource, Envelope, Pool } from "./types";
 import { SAMPLE_COINS, SAMPLE_POOLS } from "./sample";
+import { computeTop10Holders, type ExcludedHolder } from "./holders";
+import { type CoinInsightItem, filterCoinInsights } from "./insights";
+export { filterCoinInsights, type CoinInsightItem };
 
 const plan = process.env.COINGECKO_API_PLAN === "pro" ? "pro" : "demo";
 const KEY = process.env.COINGECKO_API_KEY || "";
@@ -7,8 +10,10 @@ export const isProPlan = Boolean(KEY && plan === "pro");
 const BASE = isProPlan ? "https://pro-api.coingecko.com/api/v3" : "https://api.coingecko.com/api/v3";
 
 export class UpstreamError extends Error {
-  constructor(public status: number) {
+  status: number;
+  constructor(status: number) {
     super(`CoinGecko ${status}`);
+    this.status = status;
   }
 }
 
@@ -164,8 +169,14 @@ export async function getPools(kind: "new" | "trending" | "graduated" | "token",
   }
 }
 
-export async function getTopTokenHolders(mint: string): Promise<{
+export async function getTopTokenHolders(
+  mint: string,
+  poolAddresses: string[] = []
+): Promise<{
   top10Pct: number;
+  top10RawPct: number;
+  largeUnlabeledPct: number | null;
+  excluded: ExcludedHolder[];
   holders: Array<{ address: string; label?: string | null; amount: number; pct: number }>;
   fetchedAt: string;
   endpoint: string;
@@ -190,39 +201,58 @@ export async function getTopTokenHolders(mint: string): Promise<{
       amount: Number(h.amount ?? 0),
       pct: Number(h.percentage ?? 0),
     }));
-    const top10Pct = Math.min(100, holders.reduce((acc, h) => acc + (Number.isFinite(h.pct) ? h.pct : 0), 0));
-    return { top10Pct, holders, fetchedAt: new Date(at).toISOString(), endpoint };
+    const computed = computeTop10Holders(holders, poolAddresses);
+    return {
+      top10Pct: computed.top10ExLpPct,
+      top10RawPct: computed.top10RawPct,
+      largeUnlabeledPct: computed.largeUnlabeledPct,
+      excluded: computed.excluded,
+      holders: computed.kept,
+      fetchedAt: new Date(at).toISOString(),
+      endpoint,
+    };
   } catch {
     return null;
   }
 }
 
 export async function getCoinInsights(coinId: string): Promise<{
-  items: Array<{ title: string; description: string; postedAt: string }>;
+  ok: boolean;
+  error?: string;
+  items: CoinInsightItem[];
   fetchedAt: string;
   endpoint: string;
-} | null> {
-  if (!isProPlan) return null;
+}> {
   const endpoint = `/insights?coin_id=${coinId}`;
+  if (!isProPlan) {
+    return { ok: false, error: "plan_not_pro", items: [], fetchedAt: new Date().toISOString(), endpoint };
+  }
   try {
     const { data: raw, at } = await cgWithTime<Array<{
       title?: string;
       description?: string;
       posted_at?: string;
-    }>>(`/insights?coin_id=${encodeURIComponent(coinId)}&per_page=3`, 180_000);
-    if (!Array.isArray(raw) || raw.length === 0) return null;
+    }>>(`/insights?coin_id=${encodeURIComponent(coinId)}&per_page=5`, 180_000);
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return { ok: true, items: [], fetchedAt: new Date(at).toISOString(), endpoint };
+    }
     const items = raw
       .filter((x) => x?.title)
-      .slice(0, 3)
+      .slice(0, 5)
       .map((x) => ({
         title: String(x.title).trim(),
         description: String(x.description ?? "").trim(),
         postedAt: String(x.posted_at ?? ""),
       }));
-    if (items.length === 0) return null;
-    return { items, fetchedAt: new Date(at).toISOString(), endpoint };
-  } catch {
-    return null;
+    return { ok: true, items, fetchedAt: new Date(at).toISOString(), endpoint };
+  } catch (e) {
+    return {
+      ok: false,
+      error: e instanceof UpstreamError ? `upstream_${e.status}` : "insights_unavailable",
+      items: [],
+      fetchedAt: new Date().toISOString(),
+      endpoint,
+    };
   }
 }
 

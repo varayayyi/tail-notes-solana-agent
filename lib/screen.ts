@@ -1,9 +1,10 @@
-import type { Pool } from "./types";
+import type { Envelope, Pool } from "./types";
 
 export type MintScreenInput = {
   mintAuthority: string | null;
   freezeAuthority: string | null;
   top10HolderPct: number | null;
+  largeUnlabeledPct?: number | null;
 };
 
 export type PoolScreenResult = {
@@ -25,7 +26,10 @@ export function screenPool(p: Pool, mint?: MintScreenInput | null, nowMs = Date.
   if (mint?.mintAuthority) hardFlags.push("Mint authority active");
   if (mint?.freezeAuthority) hardFlags.push("Freeze authority active");
   if (mint?.top10HolderPct != null && mint.top10HolderPct > 60) {
-    hardFlags.push(`Top-10 holders ${mint.top10HolderPct.toFixed(0)}%`);
+    hardFlags.push(`Top-10 holders (excl. LP/burn) ${mint.top10HolderPct.toFixed(0)}%`);
+  }
+  if (mint?.largeUnlabeledPct != null && mint.largeUnlabeledPct > 30) {
+    softFlags.push(`Large unlabeled holder (${mint.largeUnlabeledPct.toFixed(0)}%)`);
   }
 
   if (p.liquidity < 5_000) hardFlags.push("Liquidity < $5K");
@@ -55,4 +59,23 @@ export function screenPool(p: Pool, mint?: MintScreenInput | null, nowMs = Date.
     allFlags: [...hardFlags, ...softFlags, ...waitFlags],
     risk,
   };
+}
+
+/** Selects up to 6 live graduated pools and 6 live new pools, rejecting sample envelopes. */
+export function selectBriefPools(gradEnv: Envelope<Pool[]>, newEnv: Envelope<Pool[]>) {
+  const gradLive = gradEnv.source === "live" ? gradEnv.data.slice(0, 6) : [];
+  const newLive = newEnv.source === "live" ? newEnv.data.slice(0, 6) : [];
+  const endpoints = [
+    ...(gradEnv.source === "live" ? [gradEnv.endpoint] : []),
+    ...(newEnv.source === "live" ? [newEnv.endpoint] : []),
+  ];
+  const seen = new Set<string>();
+  const combined: Pool[] = [];
+  for (const p of [...gradLive, ...newLive]) {
+    if (!seen.has(p.address)) {
+      seen.add(p.address);
+      combined.push(p);
+    }
+  }
+  return { pools: combined.slice(0, 12), endpoints };
 }

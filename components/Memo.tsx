@@ -315,7 +315,7 @@ export function MemoView({ m, h, active, onFocus }: { m: Memo; h: Hot; active: b
       </div>
       <footer className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-rule px-6 py-3 font-mono text-[10.5px] text-ink-3 sm:px-8">
         {m.sources.length > 0 && <span className="flex items-center gap-1.5">{live ? <SourceBadge s="live" /> : <SourceBadge s="sample" />}</span>}
-        <span>{m.ledger.length} figures · {m.ledger.every((e) => Boolean(e.endpoint)) ? "all cited" : `${m.ledger.filter((e) => Boolean(e.endpoint)).length}/${m.ledger.length} cited`}</span>
+        <span>{m.ledger.length} figures · {m.ledger.every((e) => Boolean(e.endpoint)) ? "each linked to endpoint" : `${m.ledger.filter((e) => Boolean(e.endpoint)).length}/${m.ledger.length} linked`}</span>
         {txSig ? (
           <div className="flex flex-wrap items-center gap-2">
             <a
