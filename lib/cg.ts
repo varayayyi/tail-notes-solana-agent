@@ -3,7 +3,8 @@ import { SAMPLE_COINS, SAMPLE_POOLS } from "./sample";
 
 const plan = process.env.COINGECKO_API_PLAN === "pro" ? "pro" : "demo";
 const KEY = process.env.COINGECKO_API_KEY || "";
-const BASE = KEY && plan === "pro" ? "https://pro-api.coingecko.com/api/v3" : "https://api.coingecko.com/api/v3";
+export const isProPlan = Boolean(KEY && plan === "pro");
+const BASE = isProPlan ? "https://pro-api.coingecko.com/api/v3" : "https://api.coingecko.com/api/v3";
 
 export class UpstreamError extends Error {
   constructor(public status: number) {
@@ -140,14 +141,15 @@ function toPool(p: any): Pool {
   };
 }
 
-export async function getPools(kind: "new" | "trending" | "token", mint?: string): Promise<Envelope<Pool[]>> {
+export async function getPools(kind: "new" | "trending" | "graduated" | "token", mint?: string): Promise<Envelope<Pool[]>> {
   const path =
     kind === "token" && mint ? `/onchain/networks/solana/tokens/${mint}/pools?page=1`
-    : kind === "trending" ? `/onchain/networks/solana/trending_pools?page=1`
+    : kind === "graduated" && isProPlan ? `/onchain/pools/megafilter?networks=solana&reserve_in_usd_min=25000&pool_created_hour_min=2&pool_created_hour_max=48&sort=h24_volume_usd_desc`
+    : kind === "trending" || kind === "graduated" ? `/onchain/networks/solana/trending_pools?page=1`
     : `/onchain/networks/solana/new_pools?page=1`;
-  const endpoint = path.replace("?page=1", "").replace(mint ?? "§", ":mint");
+  const endpoint = path.split("?")[0].replace(mint ?? "§", ":mint");
   try {
-    const raw = await cg<any>(path, 45_000);
+    const { data: raw, at } = await cgWithTime<any>(path, 45_000);
     const mapped = ((raw.data ?? []) as any[]).map(toPool);
     const pools = (
       kind === "new"
@@ -156,9 +158,71 @@ export async function getPools(kind: "new" | "trending" | "token", mint?: string
             .sort((a: Pool, b: Pool) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
         : mapped.sort((a: Pool, b: Pool) => b.liquidity - a.liquidity)
     ).slice(0, 12);
-    return { source: "live", fetchedAt: new Date().toISOString(), endpoint, data: pools };
+    return { source: "live", fetchedAt: new Date(at).toISOString(), endpoint, data: pools };
   } catch {
     return { source: "sample", fetchedAt: new Date().toISOString(), endpoint, data: kind === "token" ? [] : SAMPLE_POOLS, note: "SAMPLE pools (CoinGecko onchain unavailable)." };
+  }
+}
+
+export async function getTopTokenHolders(mint: string): Promise<{
+  top10Pct: number;
+  holders: Array<{ address: string; label?: string | null; amount: number; pct: number }>;
+  fetchedAt: string;
+  endpoint: string;
+} | null> {
+  if (!isProPlan) return null;
+  const endpoint = `/onchain/networks/solana/tokens/${mint}/top_holders`;
+  try {
+    const { data: raw, at } = await cgWithTime<any>(
+      `/onchain/networks/solana/tokens/${encodeURIComponent(mint)}/top_holders?holders=10`,
+      120_000
+    );
+    const rawHolders = (raw?.data?.attributes?.holders ?? []) as Array<{
+      address?: string;
+      label?: string | null;
+      amount?: string | number;
+      percentage?: string | number;
+    }>;
+    if (rawHolders.length === 0) return null;
+    const holders = rawHolders.slice(0, 10).map((h) => ({
+      address: String(h.address ?? ""),
+      label: h.label ?? null,
+      amount: Number(h.amount ?? 0),
+      pct: Number(h.percentage ?? 0),
+    }));
+    const top10Pct = Math.min(100, holders.reduce((acc, h) => acc + (Number.isFinite(h.pct) ? h.pct : 0), 0));
+    return { top10Pct, holders, fetchedAt: new Date(at).toISOString(), endpoint };
+  } catch {
+    return null;
+  }
+}
+
+export async function getCoinInsights(coinId: string): Promise<{
+  items: Array<{ title: string; description: string; postedAt: string }>;
+  fetchedAt: string;
+  endpoint: string;
+} | null> {
+  if (!isProPlan) return null;
+  const endpoint = `/insights?coin_id=${coinId}`;
+  try {
+    const { data: raw, at } = await cgWithTime<Array<{
+      title?: string;
+      description?: string;
+      posted_at?: string;
+    }>>(`/insights?coin_id=${encodeURIComponent(coinId)}&per_page=3`, 180_000);
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+    const items = raw
+      .filter((x) => x?.title)
+      .slice(0, 3)
+      .map((x) => ({
+        title: String(x.title).trim(),
+        description: String(x.description ?? "").trim(),
+        postedAt: String(x.posted_at ?? ""),
+      }));
+    if (items.length === 0) return null;
+    return { items, fetchedAt: new Date(at).toISOString(), endpoint };
+  } catch {
+    return null;
   }
 }
 

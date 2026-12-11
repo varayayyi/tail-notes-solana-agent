@@ -1,4 +1,4 @@
-import { getPools } from "@/lib/cg";
+import { getPools, getTopTokenHolders, isProPlan } from "@/lib/cg";
 import { inspectSolanaAddress } from "@/lib/solana";
 import { screenPool } from "@/lib/screen";
 import { redis, storeReady } from "@/lib/store";
@@ -51,8 +51,8 @@ export async function GET(req: Request) {
     return Response.json({ error: "store_not_configured" }, { status: 503 });
   }
 
-  const [trendingEnv, newEnv] = await Promise.all([getPools("trending"), getPools("new")]);
-  const merged = [...trendingEnv.data, ...newEnv.data];
+  const [gradEnv, newEnv] = await Promise.all([getPools("graduated"), getPools("new")]);
+  const merged = [...gradEnv.data, ...newEnv.data];
   const seen = new Set<string>();
   const uniquePools = merged.filter((p) => {
     if (seen.has(p.address)) return false;
@@ -71,6 +71,10 @@ export async function GET(req: Request) {
           .then((r) => (r.kind === "mint" ? r : null))
           .catch(() => null)
       : null;
+    if (mintInfo && isProPlan && p.baseMint) {
+      const proHolders = await getTopTokenHolders(p.baseMint);
+      if (proHolders) mintInfo.top10HolderPct = proHolders.top10Pct;
+    }
     const res = screenPool(p, mintInfo);
     return { pool: p, res };
   });

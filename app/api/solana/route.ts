@@ -1,5 +1,5 @@
 import { inspectSolanaAddress, isValidSolanaAddress } from "@/lib/solana";
-import { getWalletTokenPrices } from "@/lib/cg";
+import { getTopTokenHolders, getWalletTokenPrices, isProPlan } from "@/lib/cg";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +13,25 @@ export async function GET(req: Request) {
 
   try {
     const data = await inspectSolanaAddress(address);
+    if (data.kind === "mint") {
+      if (isProPlan) {
+        const proHolders = await getTopTokenHolders(address);
+        if (proHolders) {
+          data.top10HolderPct = proHolders.top10Pct;
+          data.largestHolders = proHolders.holders.map((h) => ({
+            address: h.address,
+            owner: h.label ?? undefined,
+            amount: h.amount,
+            pct: h.pct,
+          }));
+          data.holdersSource = "coingecko-pro";
+        } else {
+          data.holdersSource = data.top10HolderPct !== null ? "solana-rpc" : "unavailable";
+        }
+      } else {
+        data.holdersSource = data.top10HolderPct !== null ? "solana-rpc" : "unavailable";
+      }
+    }
     if (data.kind === "wallet") {
       const mints = data.topAccounts.map((a) => a.mint);
       const { solPriceUsd, prices, symbols } = await getWalletTokenPrices(mints);

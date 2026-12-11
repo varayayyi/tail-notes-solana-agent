@@ -2,7 +2,7 @@ import { getPools } from "@/lib/cg";
 
 export const dynamic = "force-dynamic";
 
-const ALLOWED_KINDS = new Set(["new", "trending", "token"]);
+const ALLOWED_KINDS = new Set(["new", "trending", "graduated", "token"]);
 const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export async function GET(req: Request) {
@@ -11,7 +11,7 @@ export async function GET(req: Request) {
   if (!ALLOWED_KINDS.has(rawKind)) {
     return Response.json({ error: "Invalid pool kind" }, { status: 400 });
   }
-  const kind = rawKind as "new" | "trending" | "token";
+  const kind = rawKind as "new" | "trending" | "graduated" | "token";
   const mint = u.searchParams.get("mint")?.trim();
 
   if (kind === "token") {
