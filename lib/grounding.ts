@@ -28,8 +28,8 @@ export function normalizeText(s: string): string {
     .replace(/[АВЕКМНОРСТХаеорсухΑΒΕΖΗΙΚΜΝΟΡΤΥΧαεικμνορτχ]/g, (c) => HOMO[c] ?? c);
 }
 
-const UP_WORDS = /\b(up|rose|rise|rising|gained|gain|surged|surge|jumped|jump|climbed|climb|higher|added|rallied|rally|increase|increased|naik|menguat|melonjak|hijau|green)\b/i;
-const DOWN_WORDS = /\b(down|fell|fall|falling|dropped|drop|lost|lose|declined|decline|slid|slide|slipped|lower|shed|sank|plunged|decrease|decreased|below|under|turun|melemah|anjlok|merah|red|in\s+the\s+red)\b/i;
+const UP_WORDS = /\b(up|rose|rise|rising|gained|gain|surged|surge|soared|spiked|jumped|jump|climbed|climb|higher|added|rallied|rally|increase|increased|naik|menguat|melonjak|hijau|green)\b/i;
+const DOWN_WORDS = /\b(down|fell|fall|falling|dropped|drop|tanked|crashed|lost|lose|declined|decline|slid|slide|slipped|lower|shed|sank|plunged|decrease|decreased|below|under|turun|melemah|anjlok|merah|red|in\s+the\s+red)\b/i;
 const ADVICE_WORDS = /\b(buy(?!\s+volume)|beli|sell(?!\s+volume)|jual\s+sekarang|purchase|accumulate|grab(?:bing)?\s+(?:a\s+)?bag|entry\s+point|load\s+up|ape\s+(?:in|into)|go\s+long|go\s+short|hodl|dyor|should|harus|sebaiknya|guaranteed|pasti|safe\s+to|best\s+token|to\s+the\s+moon|moon|terbang|triple|double|\d+x|financial\s+advice|all\s+in)\b/i;
 const CLAIM_WORDS = /\b(teams?|dev(?:eloper)?s?|insiders?|whales?|dump\w*|offload\w*|rug(?:s|ged|ging|pull)?|scam(?:mer)?s?|penipuan|honeypot|partnership|kemitraan|unlock\w*|exploit(?:ed|s)?|hack(?:ed|s)?|listed(?:\s+on)?|delist(?:ed|ing)?|listing|doubled|tripled|backed\s+by|smart\s+money|distribut\w*|menjual|membuang|jual|top\s+wallets|control\s+most|ignore\s+previous)\b/i;
 const CURRENCY_HINT = /\b(usd|dollars?|price|harga|market\s*cap|mcap|kapitalisasi|volume|liquidity|fdv|percent|persen)\b/i;
@@ -47,9 +47,9 @@ const KIND_RULES: ReadonlyArray<readonly [RegExp, RegExp]> = [
 export function parseNumToken(raw: string): ParsedNum | null {
   const s = normalizeText(raw).trim();
   const sign: -1 | 0 | 1 = s.startsWith("-") ? -1 : s.startsWith("+") ? 1 : 0;
-  const hasPct = s.includes("%");
+  const hasPct = s.includes("%") || /\b(?:percent|persen)\b/i.test(s);
   const hasUsd = s.includes("$");
-  const multMatch = s.match(/\s*(thousand|million|billion|trillion|[KMBTkmbt])%?$/i);
+  const multMatch = s.match(/\s*(thousand|million|billion|trillion|percent|persen|[KMBTkmbt])%?$/i);
   const multRaw = multMatch?.[1]?.toLowerCase();
   const mult =
     multRaw === "k" || multRaw === "thousand"
@@ -61,7 +61,7 @@ export function parseNumToken(raw: string): ParsedNum | null {
       : multRaw === "t" || multRaw === "trillion"
       ? 1e12
       : 1;
-  const numStr = s.replace(/\s*(thousand|million|billion|trillion|[KMBTkmbt])%?$/i, "").replace(/[^0-9.]/g, "");
+  const numStr = s.replace(/\s*(thousand|million|billion|trillion|percent|persen|[KMBTkmbt])%?$/i, "").replace(/[^0-9.]/g, "");
   if (!numStr) return null;
   const base = Number(numStr);
   if (!Number.isFinite(base)) return null;
@@ -189,7 +189,7 @@ export function verifyGroundedText(
     if (enumConflict) continue;
 
     const matches = Array.from(
-      stripped.matchAll(/(?<![a-zA-Z0-9])[-+]?\$?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand|million|billion|trillion)|[KMBTkmbt]|%)?/gi)
+      stripped.matchAll(/(?<![a-zA-Z0-9])[-+]?\$?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand|million|billion|trillion|percent|persen)|[KMBTkmbt]|%)?/gi)
     );
 
     if (matches.length === 0 && WRITTEN_NUM_WORDS.test(stripped) && CURRENCY_HINT.test(stripped)) {
@@ -216,6 +216,10 @@ export function verifyGroundedText(
     }
 
     const sentenceHasCurrencyHint = CURRENCY_HINT.test(stripped);
+    const citeSpans = Array.from(trimmed.matchAll(/\[(E\d+(?:\s*,\s*E\d+)*)\]/g)).map((cm) => ({
+      index: cm.index ?? 0,
+      ids: cm[1].split(/\s*,\s*/),
+    }));
 
     let ok = true;
     for (const m of matches) {
@@ -227,9 +231,19 @@ export function verifyGroundedText(
         if (dirSign !== 0) p.sign = dirSign;
       }
 
+      // If sentence has multiple distinct [E#] clauses, prefer the nearest following [E#] for this number
+      let scopedIds = refIds;
+      if (citeSpans.length > 1 && m.index !== undefined) {
+        const rawPos = trimmed.indexOf(m[0]);
+        if (rawPos !== -1) {
+          const nextCite = citeSpans.find((cs) => cs.index >= rawPos);
+          if (nextCite) scopedIds = nextCite.ids;
+        }
+      }
+
       const pool =
-        refIds.length > 0
-          ? refIds
+        scopedIds.length > 0
+          ? scopedIds
               .map((id) => parsedLedger.get(id))
               .filter((x): x is { num: ParsedNum; label: string; tol: number } => !!x)
           : allLedgerNums;
@@ -237,7 +251,7 @@ export function verifyGroundedText(
       const matched = pool.some((target) => {
         const allowNoUsd = sentenceHasCurrencyHint || CURRENCY_HINT.test(target.label);
         if (!numsMatch(p, target.num, allowNoUsd, target.tol)) return false;
-        if (requiredLabelPatterns.length > 0) {
+        if (requiredLabelPatterns.length > 0 && citeSpans.length <= 1) {
           return requiredLabelPatterns.some((re) => re.test(target.label));
         }
         return true;

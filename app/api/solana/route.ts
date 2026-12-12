@@ -21,18 +21,19 @@ export async function GET(req: Request) {
   }
 
   try {
-    const data = await inspectSolanaAddress(address);
+    const tokenPools = await getPools("token", address).catch(() => null);
+    const poolAddrs = [
+      ...(poolHint && isValidSolanaAddress(poolHint) ? [poolHint] : []),
+      ...(tokenPools?.source === "live" ? tokenPools.data.map((p) => p.address) : []),
+    ];
+    const data = await inspectSolanaAddress(address, poolAddrs);
     if (data.kind === "mint") {
       if (isProPlan) {
-        const tokenPools = await getPools("token", address).catch(() => null);
-        const poolAddrs = [
-          ...(poolHint && isValidSolanaAddress(poolHint) ? [poolHint] : []),
-          ...(tokenPools?.source === "live" ? tokenPools.data.map((p) => p.address) : []),
-        ];
         const proHolders = await getTopTokenHolders(address, poolAddrs);
         if (proHolders) {
           data.top10HolderPct = proHolders.top10Pct;
           data.top10RawPct = proHolders.top10RawPct;
+          data.poolSupplyPct = proHolders.poolSupplyPct;
           data.largeUnlabeledPct = proHolders.largeUnlabeledPct;
           data.programOwnedPct = proHolders.programOwnedPct;
           data.excludedHolders = proHolders.excluded;
@@ -43,11 +44,7 @@ export async function GET(req: Request) {
             pct: h.pct,
           }));
           data.holdersSource = "coingecko-pro";
-        } else {
-          data.holdersSource = data.top10HolderPct !== null ? "solana-rpc" : "unavailable";
         }
-      } else {
-        data.holdersSource = data.top10HolderPct !== null ? "solana-rpc" : "unavailable";
       }
     }
     if (data.kind === "wallet") {

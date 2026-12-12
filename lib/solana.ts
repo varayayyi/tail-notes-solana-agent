@@ -1,4 +1,5 @@
 import { Connection, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import { computeTop10Holders } from "./holders";
 
 const TOKEN_PROGRAM_ID = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const TOKEN_2022_PROGRAM_ID = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
@@ -31,6 +32,7 @@ export type MintAudit = {
   freezeAuthority: string | null;
   top10HolderPct: number | null;
   top10RawPct?: number | null;
+  poolSupplyPct?: number | null;
   largeUnlabeledPct?: number | null;
   programOwnedPct?: number | null;
   excludedHolders?: Array<{ address: string; reason: string; pct: number }>;
@@ -68,7 +70,10 @@ export type ProgramAudit = {
   solBalance: number;
 };
 
-export async function inspectSolanaAddress(address: string): Promise<MintAudit | WalletAudit | ProgramAudit> {
+export async function inspectSolanaAddress(
+  address: string,
+  poolAddresses: string[] = []
+): Promise<MintAudit | WalletAudit | ProgramAudit> {
   const clean = address.trim();
   const connection = new Connection(getSolanaRpcUrl(), { commitment: "confirmed" });
   const pubkey = new PublicKey(clean);
@@ -134,10 +139,15 @@ export async function inspectSolanaAddress(address: string): Promise<MintAudit |
         return { address: addrStr, owner, amount, pct, isBurn };
       });
 
-      const nonBurnHolders = largestHolders.filter((h) => !h.isBurn);
-      const top10HolderPct =
-        supply > 0 && nonBurnHolders.length > 0
-          ? nonBurnHolders.reduce((sum, h) => sum + h.pct, 0)
+      const rpcHoldersInput = largestHolders.map((h) => ({
+        address: h.owner ?? h.address,
+        label: null,
+        amount: h.amount,
+        pct: h.pct,
+      }));
+      const computed =
+        supply > 0 && rpcHoldersInput.length > 0
+          ? computeTop10Holders(rpcHoldersInput, poolAddresses)
           : null;
 
       return {
@@ -149,7 +159,13 @@ export async function inspectSolanaAddress(address: string): Promise<MintAudit |
         supply,
         mintAuthority: parsed.info?.mintAuthority ?? null,
         freezeAuthority: parsed.info?.freezeAuthority ?? null,
-        top10HolderPct,
+        top10HolderPct: computed ? computed.top10ExLpPct : null,
+        top10RawPct: computed ? computed.top10RawPct : null,
+        poolSupplyPct: computed ? computed.poolSupplyPct : null,
+        largeUnlabeledPct: computed ? computed.largeUnlabeledPct : null,
+        programOwnedPct: computed ? computed.programOwnedPct : null,
+        excludedHolders: computed ? computed.excluded : [],
+        holdersSource: computed ? "solana-rpc" : "unavailable",
         largestHolders,
       };
     }

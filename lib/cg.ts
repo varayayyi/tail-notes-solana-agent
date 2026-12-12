@@ -175,6 +175,7 @@ export async function getTopTokenHolders(
 ): Promise<{
   top10Pct: number;
   top10RawPct: number;
+  poolSupplyPct: number;
   largeUnlabeledPct: number | null;
   programOwnedPct: number | null;
   excluded: ExcludedHolder[];
@@ -206,6 +207,7 @@ export async function getTopTokenHolders(
     return {
       top10Pct: computed.top10ExLpPct,
       top10RawPct: computed.top10RawPct,
+      poolSupplyPct: computed.poolSupplyPct,
       largeUnlabeledPct: computed.largeUnlabeledPct,
       programOwnedPct: computed.programOwnedPct,
       excluded: computed.excluded,

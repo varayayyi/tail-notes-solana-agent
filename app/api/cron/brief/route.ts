@@ -67,7 +67,7 @@ export async function GET(req: Request) {
 
   const checked = await mapLimit(top, 4, async (p) => {
     const mintInfo = p.baseMint
-      ? await inspectSolanaAddress(p.baseMint)
+      ? await inspectSolanaAddress(p.baseMint, [p.address])
           .then((r) => (r.kind === "mint" ? r : null))
           .catch(() => null)
       : null;
@@ -75,14 +75,11 @@ export async function GET(req: Request) {
       const proHolders = await getTopTokenHolders(p.baseMint, [p.address]);
       if (proHolders) {
         mintInfo.top10HolderPct = proHolders.top10Pct;
+        mintInfo.poolSupplyPct = proHolders.poolSupplyPct;
         mintInfo.largeUnlabeledPct = proHolders.largeUnlabeledPct;
         mintInfo.programOwnedPct = proHolders.programOwnedPct;
         mintInfo.holdersSource = "coingecko-pro";
-      } else {
-        mintInfo.holdersSource = mintInfo.top10HolderPct !== null ? "solana-rpc" : "unavailable";
       }
-    } else if (mintInfo) {
-      mintInfo.holdersSource = mintInfo.top10HolderPct !== null ? "solana-rpc" : "unavailable";
     }
     const res = screenPool(p, mintInfo);
     return { pool: p, res };

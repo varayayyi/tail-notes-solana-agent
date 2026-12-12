@@ -23,6 +23,7 @@ export type ExcludedHolder = {
 export type ComputedHoldersResult = {
   top10ExLpPct: number;
   top10RawPct: number;
+  poolSupplyPct: number;
   kept: RawHolderInput[];
   excluded: ExcludedHolder[];
   largeUnlabeledPct: number | null;
@@ -74,6 +75,12 @@ export function computeTop10Holders(
   }
 
   const top10ExLpPct = Math.min(100, kept.reduce((acc, h) => acc + h.pct, 0));
+  const poolSupplyPct = Math.min(
+    100,
+    excluded
+      .filter((e) => e.reason === "pool address" || e.reason.startsWith("label:"))
+      .reduce((acc, e) => acc + e.pct, 0)
+  );
   const maxUnlabeled = kept
     .filter((h) => !h.label && h.pct > 30)
     .reduce((max, h) => Math.max(max, h.pct), 0);
@@ -81,6 +88,7 @@ export function computeTop10Holders(
   return {
     top10ExLpPct,
     top10RawPct: Math.min(100, top10RawPct),
+    poolSupplyPct,
     kept,
     excluded,
     largeUnlabeledPct: maxUnlabeled > 0 ? maxUnlabeled : null,
