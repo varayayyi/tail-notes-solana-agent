@@ -1,5 +1,5 @@
 import { Connection, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { computeTop10Holders } from "./holders";
+import { computeTop10Holders, findDexVaultAddresses } from "./holders";
 
 const TOKEN_PROGRAM_ID = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const TOKEN_2022_PROGRAM_ID = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
@@ -145,9 +145,12 @@ export async function inspectSolanaAddress(
         amount: h.amount,
         pct: h.pct,
       }));
+      const dexVaults = rpcHoldersInput.length > 0
+        ? await findDexVaultAddresses(rpcHoldersInput.map((h) => h.address), getSolanaRpcUrl())
+        : new Set<string>();
       const computed =
         supply > 0 && rpcHoldersInput.length > 0
-          ? computeTop10Holders(rpcHoldersInput, poolAddresses)
+          ? computeTop10Holders(rpcHoldersInput, poolAddresses, dexVaults)
           : null;
 
       return {

@@ -7,6 +7,7 @@ export type MintScreenInput = {
   poolSupplyPct?: number | null;
   largeUnlabeledPct?: number | null;
   programOwnedPct?: number | null;
+  excludedCount?: number;
   holdersSource?: "coingecko-pro" | "solana-rpc" | "unavailable";
 };
 
@@ -29,14 +30,16 @@ export function screenPool(p: Pool, mint?: MintScreenInput | null, nowMs = Date.
   if (mint?.mintAuthority) hardFlags.push("Mint authority active");
   if (mint?.freezeAuthority) hardFlags.push("Freeze authority active");
   if (mint?.top10HolderPct != null && mint.top10HolderPct > 60) {
-    if (mint.holdersSource === "coingecko-pro") {
+    if (mint.top10HolderPct >= 95 && (mint.excludedCount ?? 0) === 0) {
+      waitFlags.push(`Top-10 ${mint.top10HolderPct.toFixed(0)}% unverified (possible undetected vault)`);
+    } else if (mint.holdersSource === "coingecko-pro") {
       hardFlags.push(`Top-10 holders (excl. LP/burn) ${mint.top10HolderPct.toFixed(0)}%`);
     } else {
       softFlags.push(`Top-10 (RPC, excl. known pools) ${mint.top10HolderPct.toFixed(0)}% — unverified`);
     }
   }
   if (mint?.poolSupplyPct != null) {
-    if (mint.poolSupplyPct >= 90) hardFlags.push(`${mint.poolSupplyPct.toFixed(0)}% of supply sits in the pool`);
+    if (mint.poolSupplyPct >= 90) softFlags.push(`${mint.poolSupplyPct.toFixed(0)}% of supply sits in the pool (fair-launch/LP)`);
     else if (mint.poolSupplyPct >= 50) softFlags.push(`${mint.poolSupplyPct.toFixed(0)}% of supply sits in the pool`);
   }
   if (mint?.largeUnlabeledPct != null && mint.largeUnlabeledPct > 30) {
@@ -48,8 +51,10 @@ export function screenPool(p: Pool, mint?: MintScreenInput | null, nowMs = Date.
 
   if (p.liquidity < 5_000) hardFlags.push("Liquidity < $5K");
   else if (p.liquidity < 25_000) softFlags.push("Thin liquidity (<$25K)");
-  if ((p.liquidity > 1_000_000 && p.txns24 < 300) || (p.vol24 > 0 && p.liquidity / p.vol24 > 200)) {
+  if (p.liquidity > 1_000_000 && p.txns24 < 300) {
     hardFlags.push("Liquidity implausible vs activity");
+  } else if (p.vol24 > 0 && p.liquidity / p.vol24 > 200) {
+    softFlags.push("Dormant liquidity (low turnover)");
   }
   if (p.liquidity > 0 && p.vol24 / p.liquidity > 20) softFlags.push("Churn > 20× liquidity");
   if (Math.abs(p.chg1h) > 25) softFlags.push("Violent 1h move");

@@ -588,16 +588,19 @@ async function mapLimit<T, R>(xs: T[], n: number, f: (x: T) => Promise<R>): Prom
 function buildScout(pe: Envelope<Pool[]>, mode: "new" | "trending" | "graduated" = "new", mintMap?: Map<string, MintScreenInput | null>): Memo {
   const L = new Ledger();
   const isTrending = mode !== "new";
-  const ep = isTrending ? "/onchain/networks/solana/trending_pools" : "/onchain/networks/solana/new_pools";
+  const ep = pe.endpoint || (isTrending ? "/onchain/networks/solana/trending_pools" : "/onchain/networks/solana/new_pools");
   const scored = pe.data.map((p) => {
     const mintInfo = p.baseMint && mintMap ? mintMap.get(p.baseMint) ?? null : null;
     const res = screenPool(p, mintInfo);
     const ref = L.add(`${p.name} liquidity`, compact(p.liquidity), ep, pe.fetchedAt, pe.source, `https://www.geckoterminal.com/solana/pools/${p.address}`);
     if (res.hardFlags.length > 0) {
+      const failSrc = p.baseMint
+        ? `${mintInfo?.holdersSource === "coingecko-pro" ? "CoinGecko top_holders + Solana RPC" : "Solana RPC"} · ${shortAddr(p.baseMint)}`
+        : ep;
       L.add(
         `${p.name} hard fail`,
         res.hardFlags.join("; "),
-        p.baseMint ? `Solana RPC · ${shortAddr(p.baseMint)}` : ep,
+        failSrc,
         pe.fetchedAt,
         pe.source,
         p.baseMint ? `https://solscan.io/token/${p.baseMint}` : undefined
@@ -610,18 +613,39 @@ function buildScout(pe: Envelope<Pool[]>, mode: "new" | "trending" | "graduated"
   const passN = scored.filter((s) => s.res.status === "pass").length;
   const waitN = scored.filter((s) => s.res.status === "wait").length;
   const failN = scored.filter((s) => s.res.status === "fail").length;
+
+  // Breakdown of hard-fail reasons (M-C)
+  const failReasonCounts = new Map<string, number>();
+  for (const s of scored) {
+    for (const f of s.res.hardFlags) {
+      const bucket = f.includes("Top-10") ? "top-10 >60%"
+        : f.includes("implausible") ? "implausible liquidity"
+        : f.includes("authority") ? "mint/freeze authority"
+        : f.includes("$5K") ? "liq <$5K"
+        : f;
+      failReasonCounts.set(bucket, (failReasonCounts.get(bucket) ?? 0) + 1);
+    }
+  }
+  const failBreakdown = Array.from(failReasonCounts.entries())
+    .map(([k, v]) => `${v} ${k}`)
+    .join(", ");
+  const closest = scored.find((s) => s.res.status !== "fail") ?? scored[0];
+  const closestNote = passN === 0 && closest
+    ? ` Closest to pass: ${closest.pool.name} (${closest.res.allFlags.join(", ") || "low risk"}).`
+    : "";
+
   const nScr = L.add("Pools screened", String(verdicts.length), ep, pe.fetchedAt, pe.source);
-  const nWait = L.add("Wait-list pools", String(waitN), "derived · <2h age, <300 txns, or unchecked mint", pe.fetchedAt, pe.source);
-  const nFail = L.add("Hard-failed pools", String(failN), "derived · live mint/freeze, >60% top10, or <$5K liq", pe.fetchedAt, pe.source);
+  const nWait = L.add("Wait-list pools", String(waitN), "derived · <2h age, <300 txns, or unverified", pe.fetchedAt, pe.source);
+  const nFail = L.add("Hard-failed pools", String(failN), "derived · live mint/freeze, >60% top10, or implausible liq", pe.fetchedAt, pe.source);
   const title = mode === "graduated" ? "Graduated-pool scout (2–48h) — Solana" : mode === "trending" ? "Trending-pool scout — Solana" : "New-pool scout — Solana";
   return {
     id: crypto.randomUUID(), kind: "scout", title, subtitle: "Ranked by risk score (on-chain + DEX rules)",
     verdict: { label: `${passN} pass · ${waitN} wait · ${failN} fail`, tone: failN === verdicts.length ? "bad" : passN > 0 ? "good" : "warn" },
     blocks: [
-      { kind: "p", heading: "Brief", segs: ["Screened ", nScr, mode === "graduated" ? " graduated Solana DEX pools (2–48h, ≥$25K liq)" : isTrending ? " trending Solana DEX pools" : " freshly created Solana pools", " with on-chain authority checks: ", nWait, " need wait time and ", nFail, " failed hard safety rules."] },
+      { kind: "p", heading: "Brief", segs: ["Screened ", nScr, mode === "graduated" ? " graduated Solana DEX pools (2–48h, ≥$25K liq)" : isTrending ? " trending Solana DEX pools" : " freshly created Solana pools", ": ", nWait, " need wait time and ", nFail, ` failed hard safety rules${failBreakdown ? ` (${failBreakdown})` : ""}.${closestNote}`] },
       { kind: "pools", heading: "Screen results (lowest risk first)", pools: verdicts },
     ],
-    flags: [{ level: "info", text: ["Hard fail: live mint/freeze authority, top-10 > 60%, or liq < $5K · Soft warn: liq < $25K, churn > 20×, 1h move > 25%, FDV > 100× · Wait: age < 2h, < 300 txns, or unchecked mint."] }],
+    flags: [{ level: "info", text: ["Hard fail: live mint/freeze authority, top-10 > 60% (CoinGecko Pro), implausible liq, or liq < $5K · Soft warn: liq < $25K, churn > 20×, 1h move > 25%, FDV > 100× · Wait: age < 2h, < 300 txns, or >=95% unverified."] }],
     ledger: L.entries, charts: {}, sources: [pe.source],
   };
 }
@@ -918,7 +942,10 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
         const res = await mapLimit(mints, 4, async (m) => {
           const poolAddr = poolByMint.get(m) ?? "";
           const { json, status } = await getJSON<Envelope<MintAudit>>(`/api/solana?address=${encodeURIComponent(m)}&pool=${encodeURIComponent(poolAddr)}`);
-          return [m, json?.data?.kind === "mint" ? json.data : null, status === 429] as const;
+          const mintInfo = json?.data?.kind === "mint"
+            ? { ...json.data, excludedCount: json.data.excludedHolders?.length ?? 0 }
+            : null;
+          return [m, mintInfo, status === 429] as const;
         });
         res.forEach(([m, info]) => mintMap.set(m, info));
         const rateLimitedCount = res.filter(([, , rl]) => rl).length;

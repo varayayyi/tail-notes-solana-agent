@@ -78,10 +78,11 @@ export async function GET(req: Request) {
         mintInfo.poolSupplyPct = proHolders.poolSupplyPct;
         mintInfo.largeUnlabeledPct = proHolders.largeUnlabeledPct;
         mintInfo.programOwnedPct = proHolders.programOwnedPct;
+        mintInfo.excludedHolders = proHolders.excluded;
         mintInfo.holdersSource = "coingecko-pro";
       }
     }
-    const res = screenPool(p, mintInfo);
+    const res = screenPool(p, mintInfo ? { ...mintInfo, excludedCount: mintInfo.excludedHolders?.length ?? 0 } : null);
     return { pool: p, res };
   });
 

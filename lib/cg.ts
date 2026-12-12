@@ -1,6 +1,6 @@
 import type { Coin, CoinDetail, DataSource, Envelope, Pool } from "./types";
 import { SAMPLE_COINS, SAMPLE_POOLS } from "./sample";
-import { computeTop10Holders, type ExcludedHolder } from "./holders";
+import { computeTop10Holders, findDexVaultAddresses, type ExcludedHolder } from "./holders";
 import { type CoinInsightItem, filterCoinInsights } from "./insights";
 export { filterCoinInsights, type CoinInsightItem };
 
@@ -203,7 +203,9 @@ export async function getTopTokenHolders(
       amount: Number(h.amount ?? 0),
       pct: Number(h.percentage ?? 0),
     }));
-    const computed = computeTop10Holders(holders, poolAddresses);
+    const rpcUrl = process.env.SOLANA_RPC_URL?.trim() || "https://api.mainnet-beta.solana.com";
+    const dexVaults = await findDexVaultAddresses(holders.map((h) => h.address), rpcUrl);
+    const computed = computeTop10Holders(holders, poolAddresses, dexVaults);
     return {
       top10Pct: computed.top10ExLpPct,
       top10RawPct: computed.top10RawPct,

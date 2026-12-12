@@ -21,13 +21,14 @@ export async function GET(req: Request) {
   }
 
   try {
-    const tokenPools = await getPools("token", address).catch(() => null);
-    const poolAddrs = [
-      ...(poolHint && isValidSolanaAddress(poolHint) ? [poolHint] : []),
-      ...(tokenPools?.source === "live" ? tokenPools.data.map((p) => p.address) : []),
-    ];
-    const data = await inspectSolanaAddress(address, poolAddrs);
+    const poolHintAddrs = poolHint && isValidSolanaAddress(poolHint) ? [poolHint] : [];
+    const data = await inspectSolanaAddress(address, poolHintAddrs);
     if (data.kind === "mint") {
+      const tokenPools = await getPools("token", address).catch(() => null);
+      const poolAddrs = [
+        ...poolHintAddrs,
+        ...(tokenPools?.source === "live" ? tokenPools.data.map((p) => p.address) : []),
+      ];
       if (isProPlan) {
         const proHolders = await getTopTokenHolders(address, poolAddrs);
         if (proHolders) {

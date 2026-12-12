@@ -39,6 +39,7 @@ const AUTH_RE = /\b(?:mint|freeze)[-\s]+(?:authority|otoritas)|otoritas\s+(?:min
 const KIND_RULES: ReadonlyArray<readonly [RegExp, RegExp]> = [
   [/market\s*cap|mcap|kapitalisasi/i, /market cap/i],
   [/\b(?:price|harga)\b/i, /price/i],
+  [/\b(?:volume|vol)\b/i, /volume/i],
   [/24h|24\s*jam|today|hari\s*ini/i, /24h/i],
   [/7d|week|minggu/i, /7d/i],
   [/\b(?:rank|ranks|peringkat)\b/i, /rank/i],
@@ -218,6 +219,7 @@ export function verifyGroundedText(
     const sentenceHasCurrencyHint = CURRENCY_HINT.test(stripped);
     const citeSpans = Array.from(trimmed.matchAll(/\[(E\d+(?:\s*,\s*E\d+)*)\]/g)).map((cm) => ({
       index: cm.index ?? 0,
+      end: (cm.index ?? 0) + cm[0].length,
       ids: cm[1].split(/\s*,\s*/),
     }));
 
@@ -231,15 +233,22 @@ export function verifyGroundedText(
         if (dirSign !== 0) p.sign = dirSign;
       }
 
-      // If sentence has multiple distinct [E#] clauses, prefer the nearest following [E#] for this number
+      // Scope each number to its nearest following [E#] clause when multiple citations exist
       let scopedIds = refIds;
+      let clauseText = withoutCites;
       if (citeSpans.length > 1 && m.index !== undefined) {
         const rawPos = trimmed.indexOf(m[0]);
         if (rawPos !== -1) {
-          const nextCite = citeSpans.find((cs) => cs.index >= rawPos);
-          if (nextCite) scopedIds = nextCite.ids;
+          const nextIdx = citeSpans.findIndex((cs) => cs.index >= rawPos);
+          if (nextIdx !== -1) {
+            scopedIds = citeSpans[nextIdx].ids;
+            const prevEnd = nextIdx > 0 ? citeSpans[nextIdx - 1].end : 0;
+            clauseText = trimmed.slice(prevEnd, citeSpans[nextIdx].index);
+          }
         }
       }
+
+      const clauseLabelPatterns = KIND_RULES.filter(([inText]) => inText.test(clauseText)).map(([, inLabel]) => inLabel);
 
       const pool =
         scopedIds.length > 0
@@ -251,6 +260,9 @@ export function verifyGroundedText(
       const matched = pool.some((target) => {
         const allowNoUsd = sentenceHasCurrencyHint || CURRENCY_HINT.test(target.label);
         if (!numsMatch(p, target.num, allowNoUsd, target.tol)) return false;
+        if (clauseLabelPatterns.length > 0) {
+          return clauseLabelPatterns.every((re) => re.test(target.label));
+        }
         if (requiredLabelPatterns.length > 0 && citeSpans.length <= 1) {
           return requiredLabelPatterns.some((re) => re.test(target.label));
         }
