@@ -76,7 +76,13 @@ export async function GET(req: Request) {
       if (proHolders) {
         mintInfo.top10HolderPct = proHolders.top10Pct;
         mintInfo.largeUnlabeledPct = proHolders.largeUnlabeledPct;
+        mintInfo.programOwnedPct = proHolders.programOwnedPct;
+        mintInfo.holdersSource = "coingecko-pro";
+      } else {
+        mintInfo.holdersSource = mintInfo.top10HolderPct !== null ? "solana-rpc" : "unavailable";
       }
+    } else if (mintInfo) {
+      mintInfo.holdersSource = mintInfo.top10HolderPct !== null ? "solana-rpc" : "unavailable";
     }
     const res = screenPool(p, mintInfo);
     return { pool: p, res };

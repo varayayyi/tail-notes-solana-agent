@@ -140,8 +140,12 @@ function buildMintOnlyMemo(solMintEnv: Envelope<MintAudit>, pe: Envelope<Pool[]>
     ? `/onchain/networks/solana/tokens/${m.mint}/top_holders`
     : `${ep} · getTokenLargestAccounts`;
   const top10 = m.top10HolderPct !== null ? L.add("Top-10 holder share (excl. LP/burn)", `${m.top10HolderPct.toFixed(1)}%`, holderEp, at, "live", `https://solscan.io/token/${m.mint}`) : null;
+  if (m.top10RawPct != null && m.top10HolderPct != null && Math.abs(m.top10RawPct - m.top10HolderPct) >= 0.1) {
+    L.add("Top-10 raw (incl. LP/burn)", `${m.top10RawPct.toFixed(1)}%`, `${holderEp} · raw`, at, "live");
+  }
   if (m.excludedHolders && m.excludedHolders.length > 0) {
-    L.add("Excluded LP/pool/burn accounts", String(m.excludedHolders.length), `${holderEp} · excluded`, at, "live");
+    const exclPct = m.excludedHolders.reduce((a, x) => a + x.pct, 0);
+    L.add("Excluded LP/pool/burn accounts", `${m.excludedHolders.length} (${exclPct.toFixed(1)}%)`, `${holderEp} · excluded`, at, "live");
   }
 
   const flags: Flag[] = [];
@@ -403,8 +407,12 @@ function buildDD(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, solMint
 
     if (m.freezeAuthority) { flags.push({ level: "med", text: ["On-chain freeze authority is ", freezeAuth, "."] }); score -= 10; }
     score -= applyToken2022Checks(m, flags);
+    if (m.top10RawPct != null && m.top10HolderPct != null && Math.abs(m.top10RawPct - m.top10HolderPct) >= 0.1) {
+      L.add(`${c.symbol} top-10 raw (incl. LP/burn)`, `${m.top10RawPct.toFixed(1)}%`, `${holderEndpoint} · raw`, solMintEnv.fetchedAt, solMintEnv.source);
+    }
     if (m.excludedHolders && m.excludedHolders.length > 0) {
-      L.add(`${c.symbol} excluded LP/pool accounts`, String(m.excludedHolders.length), `${holderEndpoint} · excluded`, solMintEnv.fetchedAt, solMintEnv.source);
+      const exclPct = m.excludedHolders.reduce((a, x) => a + x.pct, 0);
+      L.add(`${c.symbol} excluded LP/pool accounts`, `${m.excludedHolders.length} (${exclPct.toFixed(1)}%)`, `${holderEndpoint} · excluded`, solMintEnv.fetchedAt, solMintEnv.source);
     }
     if (m.top10HolderPct === null) {
       flags.push({ level: "info", text: ["Top-10 holder share is ", top10, " (largest-accounts query unavailable or rate-limited)."] });
@@ -514,7 +522,7 @@ function buildMove(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, unive
     const dateStr = topInsight.postedAt ? topInsight.postedAt.slice(0, 10) : "recent";
     const eIns = L.add(
       `${c.symbol} recent insight (${dateStr})`,
-      `${recentInsights.length} insight(s) <=72h`,
+      `recent (${dateStr})`,
       insightsEnv?.endpoint ?? `/insights?coin_id=${c.id}`,
       insightsEnv?.fetchedAt ?? env.fetchedAt,
       "live"
@@ -524,14 +532,6 @@ function buildMove(env: Envelope<CoinDetail>, pe: Envelope<Pool[]> | null, unive
       kind: "p",
       heading: `CoinGecko Pro Insights (context, ${dateStr})`,
       segs: ["Context (not necessarily causal) · ", eIns, `: ${topInsight.title}`, summary],
-    });
-  } else if (insightsEnv?.olderItems && insightsEnv.olderItems.length > 0) {
-    const old = insightsEnv.olderItems[0];
-    const oldDate = old.postedAt ? old.postedAt.slice(0, 10) : "older";
-    blocks.push({
-      kind: "p",
-      heading: "CoinGecko Pro Insights",
-      segs: [`No recent insight in the last 72h. Latest background item is from ${oldDate}: “${old.title}”.`],
     });
   }
   if (P) blocks.push({ kind: "p", heading: "Onchain check", segs: [`On Solana, `, P.name, " leads with ", P.liq, " liquidity and ", P.vol, " in 24h volume."] });
@@ -917,11 +917,16 @@ export async function runAgent(q: string, ctx: Ctx): Promise<Memo> {
       await tick(ctx, "pool-mints", `Checking on-chain mint authority for ${mints.length} pools`, "Solana RPC + CoinGecko top_holders", async () => {
         const res = await mapLimit(mints, 4, async (m) => {
           const poolAddr = poolByMint.get(m) ?? "";
-          const { json } = await getJSON<Envelope<MintAudit>>(`/api/solana?address=${encodeURIComponent(m)}&pool=${encodeURIComponent(poolAddr)}`);
-          return [m, json?.data?.kind === "mint" ? json.data : null] as const;
+          const { json, status } = await getJSON<Envelope<MintAudit>>(`/api/solana?address=${encodeURIComponent(m)}&pool=${encodeURIComponent(poolAddr)}`);
+          return [m, json?.data?.kind === "mint" ? json.data : null, status === 429] as const;
         });
         res.forEach(([m, info]) => mintMap.set(m, info));
-        return { v: res, ok: true, detail: `${res.filter(([, i]) => !!i).length} audited` };
+        const rateLimitedCount = res.filter(([, , rl]) => rl).length;
+        return {
+          v: res,
+          ok: rateLimitedCount === 0,
+          detail: rateLimitedCount > 0 ? `${res.filter(([, i]) => !!i).length} audited (${rateLimitedCount} rate limited, retry)` : `${res.filter(([, i]) => !!i).length} audited`,
+        };
       });
     }
     const scopedPe: Envelope<Pool[]> = { ...pe, data: poolList };

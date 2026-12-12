@@ -34,6 +34,7 @@ export async function GET(req: Request) {
           data.top10HolderPct = proHolders.top10Pct;
           data.top10RawPct = proHolders.top10RawPct;
           data.largeUnlabeledPct = proHolders.largeUnlabeledPct;
+          data.programOwnedPct = proHolders.programOwnedPct;
           data.excludedHolders = proHolders.excluded;
           data.largestHolders = proHolders.holders.map((h) => ({
             address: h.address,

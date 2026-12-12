@@ -5,6 +5,8 @@ export type MintScreenInput = {
   freezeAuthority: string | null;
   top10HolderPct: number | null;
   largeUnlabeledPct?: number | null;
+  programOwnedPct?: number | null;
+  holdersSource?: "coingecko-pro" | "solana-rpc" | "unavailable";
 };
 
 export type PoolScreenResult = {
@@ -26,10 +28,17 @@ export function screenPool(p: Pool, mint?: MintScreenInput | null, nowMs = Date.
   if (mint?.mintAuthority) hardFlags.push("Mint authority active");
   if (mint?.freezeAuthority) hardFlags.push("Freeze authority active");
   if (mint?.top10HolderPct != null && mint.top10HolderPct > 60) {
-    hardFlags.push(`Top-10 holders (excl. LP/burn) ${mint.top10HolderPct.toFixed(0)}%`);
+    if (mint.holdersSource === "coingecko-pro") {
+      hardFlags.push(`Top-10 holders (excl. LP/burn) ${mint.top10HolderPct.toFixed(0)}%`);
+    } else {
+      softFlags.push(`Top-10 (RPC, includes LP) ${mint.top10HolderPct.toFixed(0)}% — unverified`);
+    }
   }
   if (mint?.largeUnlabeledPct != null && mint.largeUnlabeledPct > 30) {
     softFlags.push(`Large unlabeled holder (${mint.largeUnlabeledPct.toFixed(0)}%)`);
+  }
+  if (mint?.programOwnedPct != null && mint.programOwnedPct > 20) {
+    softFlags.push(`Program-owned holder (${mint.programOwnedPct.toFixed(0)}%)`);
   }
 
   if (p.liquidity < 5_000) hardFlags.push("Liquidity < $5K");

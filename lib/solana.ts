@@ -32,6 +32,7 @@ export type MintAudit = {
   top10HolderPct: number | null;
   top10RawPct?: number | null;
   largeUnlabeledPct?: number | null;
+  programOwnedPct?: number | null;
   excludedHolders?: Array<{ address: string; reason: string; pct: number }>;
   holdersSource?: "coingecko-pro" | "solana-rpc" | "unavailable";
   largestHolders: Array<{ address: string; owner?: string; amount: number; pct: number; isBurn?: boolean }>;

@@ -176,6 +176,7 @@ export async function getTopTokenHolders(
   top10Pct: number;
   top10RawPct: number;
   largeUnlabeledPct: number | null;
+  programOwnedPct: number | null;
   excluded: ExcludedHolder[];
   holders: Array<{ address: string; label?: string | null; amount: number; pct: number }>;
   fetchedAt: string;
@@ -206,6 +207,7 @@ export async function getTopTokenHolders(
       top10Pct: computed.top10ExLpPct,
       top10RawPct: computed.top10RawPct,
       largeUnlabeledPct: computed.largeUnlabeledPct,
+      programOwnedPct: computed.programOwnedPct,
       excluded: computed.excluded,
       holders: computed.kept,
       fetchedAt: new Date(at).toISOString(),

@@ -26,6 +26,7 @@ export type ComputedHoldersResult = {
   kept: RawHolderInput[];
   excluded: ExcludedHolder[];
   largeUnlabeledPct: number | null;
+  programOwnedPct: number | null;
 };
 
 function isOffCurvePda(addr: string): boolean {
@@ -36,7 +37,7 @@ function isOffCurvePda(addr: string): boolean {
   }
 }
 
-/** Excludes known LP vaults, pool addresses, burn addresses, and off-curve PDAs from top-10 holder share. */
+/** Excludes known LP vaults, pool addresses, burn addresses, and LP-labeled accounts; flags other large PDAs rather than hiding them. */
 export function computeTop10Holders(
   holders: RawHolderInput[],
   poolAddresses: Iterable<string> = []
@@ -45,6 +46,7 @@ export function computeTop10Holders(
   const kept: RawHolderInput[] = [];
   const excluded: ExcludedHolder[] = [];
   let top10RawPct = 0;
+  let maxProgramPdaPct = 0;
 
   for (const h of holders.slice(0, 10)) {
     const pct = Number.isFinite(h.pct) ? h.pct : 0;
@@ -59,13 +61,14 @@ export function computeTop10Holders(
       reason = "pool address";
     } else if (label && LP_LABEL_RE.test(label)) {
       reason = `label:${label}`;
-    } else if (isOffCurvePda(addr)) {
-      reason = "off-curve PDA/vault";
     }
 
     if (reason) {
       excluded.push({ address: addr, reason, pct });
     } else {
+      if (isOffCurvePda(addr) && pct > 20) {
+        maxProgramPdaPct = Math.max(maxProgramPdaPct, pct);
+      }
       kept.push({ ...h, address: addr, pct });
     }
   }
@@ -81,5 +84,6 @@ export function computeTop10Holders(
     kept,
     excluded,
     largeUnlabeledPct: maxUnlabeled > 0 ? maxUnlabeled : null,
+    programOwnedPct: maxProgramPdaPct > 0 ? maxProgramPdaPct : null,
   };
 }
