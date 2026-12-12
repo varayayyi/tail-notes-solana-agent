@@ -83,8 +83,8 @@ All code, integrations, and features in this repository were built for the **Lon
 ### 1. Grounded Due-Diligence Memo (POPCAT + Evidence Ledger + Chips)
 ![Due Diligence Memo](docs/screenshot-1-memo.png)
 
-### 2. Solana Wallet Audit (CoinGecko USD Valuation)
+### 2. Solana Wallet Audit + Autonomous Daily Brief (`no human input (cron)`)
 ![Solana Wallet Audit](docs/screenshot-2-wallet.png)
 
-### 3. New-Pool Scout (Sorted by Pool Age + Risk Rules)
+### 3. Graduated-Pool Scout (`0 pass · 7 wait · 5 fail` via Megafilter + Top Holders)
 ![Pool Scout](docs/screenshot-3-pools.png)
