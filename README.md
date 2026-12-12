@@ -86,5 +86,5 @@ All code, integrations, and features in this repository were built for the **Lon
 ### 2. Solana Wallet Audit + Autonomous Daily Brief (`no human input (cron)`)
 ![Solana Wallet Audit](docs/screenshot-2-wallet.png)
 
-### 3. Graduated-Pool Scout (`0 pass · 7 wait · 5 fail` via Megafilter + Top Holders)
+### 3. Graduated-Pool Scout (`0 pass · 8 wait · 4 fail` via Megafilter + Top Holders)
 ![Pool Scout](docs/screenshot-3-pools.png)
