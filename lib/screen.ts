@@ -39,8 +39,8 @@ export function screenPool(p: Pool, mint?: MintScreenInput | null, nowMs = Date.
     }
   }
   if (mint?.poolSupplyPct != null) {
-    if (mint.poolSupplyPct >= 90) softFlags.push(`${mint.poolSupplyPct.toFixed(0)}% of supply sits in the pool (fair-launch/LP)`);
-    else if (mint.poolSupplyPct >= 50) softFlags.push(`${mint.poolSupplyPct.toFixed(0)}% of supply sits in the pool`);
+    if (mint.poolSupplyPct >= 90) softFlags.push(`${mint.poolSupplyPct.toFixed(1)}% of supply sits in the pool (fair-launch/LP)`);
+    else if (mint.poolSupplyPct >= 50) softFlags.push(`${mint.poolSupplyPct.toFixed(1)}% of supply sits in the pool`);
   }
   if (mint?.largeUnlabeledPct != null && mint.largeUnlabeledPct > 30) {
     softFlags.push(`Large unlabeled holder (${mint.largeUnlabeledPct.toFixed(0)}%)`);
